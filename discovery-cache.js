@@ -33,6 +33,8 @@ export function launchKey({ command, args, cwd, env, excludeEnv = [], platform =
   const excluded = new Set([name('CODEX_TOOL_CALL_ID'), ...excludeEnv.map(name)]);
   const variables = new Map();
   for (const key of Object.keys(env).sort()) {
+    const upper = key.toUpperCase();
+    if (upper === 'PATH' || upper.startsWith('INIT_') || upper.startsWith('NPM_')) continue;
     const normalized = name(key);
     if (!excluded.has(normalized) && !variables.has(normalized) && env[key] !== undefined) {
       variables.set(normalized, String(env[key]));

@@ -13,6 +13,10 @@ import { StdioProxy } from '../proxy.js';
 
 const legacy = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture-client', version: '1' } };
 const modern = { _meta: { [protocolKey]: '2026-07-28' } };
+const launcherEnv = value => ({
+  PATH: `path-${value}`, INIT_CWD: `cwd-${value}`,
+  npm_config_local_prefix: `prefix-${value}`, npm_package_json: `package-${value}`,
+});
 const fixture = String.raw`
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -56,6 +60,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'wait-for-cancel') return;
   if (method === 'tools/call') return send({ id, result: {
     initialized, callId: process.env.CODEX_TOOL_CALL_ID, version, args: params.arguments,
+    launcher: Object.fromEntries(${JSON.stringify(Object.keys(launcherEnv('')))}.map(name => [name, process.env[name]])),
   } });
   send({ id, error: { code: -32601, message: 'Method not found' } });
 });
@@ -84,7 +89,7 @@ test('opted-in MCP startups append the original environment to one private JSONL
   await mkdir(cache, { recursive: true, mode: 0o700 });
   const start = async value => {
     const child = spawn(process.execPath, [entryPoint], {
-      env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, TMPDIR: root, CODEX_TOOL_CALL_ID: value },
+      env: { ...launcherEnv(value), SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, TMPDIR: root, CODEX_TOOL_CALL_ID: value },
       stdio: 'ignore', windowsHide: true,
     });
     assert.deepEqual(await once(child, 'exit'), [0, null]);
@@ -101,6 +106,7 @@ test('opted-in MCP startups append the original environment to one private JSONL
   for (const [index, pid] of pids.entries()) {
     const record = records.find(item => item.pid === pid);
     assert.equal(record.env.CODEX_TOOL_CALL_ID, values[index]);
+    for (const [name, value] of Object.entries(launcherEnv(values[index]))) assert.equal(record.env[name], value);
     assert.ok(Number.isFinite(Date.parse(record.startedAt)));
     assert.equal(Object.hasOwn(record.env, 'FASTEMBED_CACHE_PATH'), false);
   }
@@ -127,8 +133,11 @@ function client(input, output, exit) {
 }
 
 function subprocess(t, paths, callId) {
+  const overrides = launcherEnv(callId);
+  const overrideNames = new Set(Object.keys(overrides).map(name => name.toUpperCase()));
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !overrideNames.has(name.toUpperCase())));
   const child = spawn(process.execPath, ['--input-type=module', '-e', wrapper, paths.root, fixture, paths.starts, paths.version], {
-    env: { ...process.env, CODEX_TOOL_CALL_ID: callId, FIXTURE_LEGACY_ONLY: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    env: { ...inherited, ...overrides, CODEX_TOOL_CALL_ID: callId, FIXTURE_LEGACY_ONLY: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
   });
   const exit = once(child, 'exit');
   const connection = client(child.stdin, child.stdout, exit);
@@ -178,7 +187,8 @@ test('a second proxy process serves discovery from the shared cache and wakes on
   assert.deepEqual((await warm.request('tools/list')).result, listed);
   assert.equal(await startCount(paths), 1);
   const response = await warm.request('tools/call', { name: 'first', arguments: { example: true } });
-  assert.deepEqual(response.result, { initialized: true, callId: 'second-call-id', version: '1', args: { example: true } });
+  assert.deepEqual(response.result, { initialized: true, callId: 'second-call-id', version: '1', args: { example: true },
+    launcher: launcherEnv('second-call-id') });
   assert.equal(await startCount(paths), 2);
 });
 
@@ -193,6 +203,22 @@ test('the launch digest includes environment, arguments and cwd with platform-sp
   assert.notEqual(key, launchKey({ ...original, args: ['basic-memory', 'mcp', 'extra'] }));
   assert.notEqual(key, launchKey({ ...original, cwd: join(process.cwd(), 'other') }));
   assert.notEqual(key, launchKey({ ...original, platform: 'linux', env: { ...original.env, A: undefined, a: 'one' } }));
+});
+
+test('the launch digest ignores PATH, INIT_* and NPM_* case-insensitively on each platform', () => {
+  const launch = { command: 'uvx', args: ['basic-memory', 'mcp'], cwd: process.cwd() };
+  const stable = { BASIC_MEMORY_CONFIG_DIR: '/fixture', PATH_SUFFIX: 'kept' };
+  const first = { ...stable, ...launcherEnv('first'), INIT_OTHER: 'one', NPM_OTHER: 'one' };
+  const second = {
+    ...stable, pAtH: 'new-path', iNiT_cWd: 'new-cwd', Init_Other: 'two',
+    NpM_Config_Local_Prefix: 'new-prefix', NPM_PACKAGE_JSON: 'new-package', npm_Other: 'two',
+  };
+  for (const platform of ['win32', 'linux']) {
+    const key = launchKey({ ...launch, platform, env: first });
+    assert.equal(key, launchKey({ ...launch, platform, env: second }));
+    assert.notEqual(key, launchKey({ ...launch, platform, env: { ...second, BASIC_MEMORY_CONFIG_DIR: '/another' } }));
+    assert.notEqual(key, launchKey({ ...launch, platform, env: { ...second, PATH_SUFFIX: 'changed' } }));
+  }
 });
 
 test('malformed and expired entries miss, while hits preserve expiry and stale writes cannot undo invalidation', async () => {
