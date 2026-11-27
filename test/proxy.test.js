@@ -13,6 +13,11 @@ let initialized = false;
 lines.on('line', line => {
   const request = JSON.parse(line);
   if (request.method === 'notifications/initialized') { initialized = true; return; }
+  if (request.method === 'initialize') {
+    send({ id: request.id, result: { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} },
+      serverInfo: { name: 'fixture', version: '1' } } });
+    return;
+  }
   if (request.method === 'crash') process.exit(7);
   if (request.method === 'sampling') {
     send({ id: 'server', method: 'sampling/createMessage', params: { sample: true } });

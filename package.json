@@ -1,6 +1,6 @@
 {
   "name": "mcp-basic-memory",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "On-demand stdio proxy for Basic Memory with idle shutdown.",
   "type": "module",
   "license": "MIT",
@@ -18,6 +18,7 @@
   "files": [
     "cli.js",
     "proxy.js",
+    "discovery-cache.js",
     "README.md",
     "LICENSE"
   ],
@@ -25,7 +26,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "node --check cli.js && node --check proxy.js && node --test test/*.test.js",
+    "check": "node --check cli.js && node --check proxy.js && node --check discovery-cache.js && node --test test/*.test.js",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:publish": "node scripts/publish-release.mjs"
   },

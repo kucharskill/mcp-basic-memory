@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StdioProxy } from './proxy.js';
+import { DiscoveryCache } from './discovery-cache.js';
 
 const args = process.argv.slice(2);
 if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
@@ -23,7 +24,12 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
     env.FASTEMBED_CACHE_PATH = join(cache, 'basic-memory', 'fastembed');
   }
 
-  const proxy = new StdioProxy({ command: 'uvx', args: ['basic-memory@latest', 'mcp'], env });
+  const launch = { command: 'uvx', args: ['basic-memory@latest', 'mcp'], env };
+  const settings = process.platform === 'win32' ? process.env : env;
+  const excludeEnv = (settings.MCP_BASIC_MEMORY_CACHE_IGNORE_ENV ?? '').split(',').map(name => name.trim()).filter(Boolean);
+  const ttl = settings.MCP_BASIC_MEMORY_DISCOVERY_TTL_MS;
+  const ttlMs = ttl && /^\d+$/.test(ttl) ? Number(ttl) : undefined;
+  const proxy = new StdioProxy({ ...launch, cache: new DiscoveryCache(launch, { excludeEnv, ttlMs }) });
   proxy.connect(process.stdin, process.stdout);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => { process.stdin.destroy(); void proxy.close(); });

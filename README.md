@@ -16,7 +16,11 @@ args = ["-y", "--prefer-online", "mcp-basic-memory@latest"]
 startup_timeout_sec = 180
 ```
 
-The proxy forwards Basic Memory's MCP messages. It keeps the client connection open when the upstream exits and repeats the MCP handshake on the next request. The latest request selects the idle timeout: one minute for initialization and tool discovery, or thirty minutes for other requests. Outstanding requests keep the upstream running.
+The proxy forwards Basic Memory's MCP messages. It keeps the client connection open when the upstream exits and repeats the legacy MCP handshake when needed. Requests forwarded upstream set the idle timeout to one minute for initialization and tool discovery, or thirty minutes for other requests. Outstanding requests keep the upstream running.
+
+Proxy instances share eligible discovery responses in `basic-memory/discovery` under the OS temporary directory. On a cache hit, initialization and tool discovery can complete without starting Basic Memory. The default lifetime is 10 minutes from the last successful write. Set `MCP_BASIC_MEMORY_DISCOVERY_TTL_MS` to change it or set it to `0` to disable caching. For modern MCP, the proxy also respects the server's cache hints. A cache hit or a legacy MCP `ping` leaves the idle deadline unchanged.
+
+Cache entries are keyed by the upstream command, arguments, working directory and environment. `CODEX_TOOL_CALL_ID` is excluded by default. Set `MCP_BASIC_MEMORY_CACHE_IGNORE_ENV` to a comma-separated list of additional variable names to exclude from the key. The upstream still receives those variables. The cache holds discovery metadata and tool schemas. It does not hold tool results or environment values.
 
 At shutdown, the proxy closes upstream stdin and gives Basic Memory up to one minute to finish cleanup. If the launcher remains running, the proxy terminates its process tree. The same shutdown applies when the client disconnects.
 

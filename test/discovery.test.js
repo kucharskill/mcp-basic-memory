@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { DiscoveryCache, launchKey, protocolKey } from '../discovery-cache.js';
+import { StdioProxy } from '../proxy.js';
+
+const legacy = { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture-client', version: '1' } };
+const modern = { _meta: { [protocolKey]: '2026-07-28' } };
+const fixture = String.raw`
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const [starts, versionFile] = process.argv.slice(1);
+appendFileSync(starts, 'started\n');
+const version = readFileSync(versionFile, 'utf8');
+const serverInfo = { name: 'Fixture server', version };
+const capabilities = { tools: { listChanged: true } };
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+let initialized = false;
+let tool = 'first';
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  const modern = Boolean(params?._meta?.['io.modelcontextprotocol/protocolVersion']);
+  const meta = { 'io.modelcontextprotocol/serverInfo': serverInfo };
+  if (method === 'notifications/initialized') { initialized = true; return; }
+  if (method === 'notifications/cancelled') {
+    send({ method: 'notifications/message', params: { data: params.requestId } });
+    return;
+  }
+  if (method === 'initialize') return send({ id, result: {
+    protocolVersion: params.protocolVersion === '2024-11-05' ? '2024-11-05' : '2025-11-25',
+    serverInfo, capabilities, instructions: 'Example instructions',
+  } });
+  if (method === 'server/discover' && process.env.FIXTURE_LEGACY_ONLY === '1') {
+    return send({ id, error: { code: -32601, message: 'Method not found' } });
+  }
+  if (method === 'server/discover') return send({ id, result: {
+    supportedVersions: ['2026-07-28'], capabilities, _meta: meta,
+    resultType: 'complete', cacheScope: 'public', ttlMs: 180_000,
+  } });
+  if (method === 'tools/list') return send({ id, result: {
+    tools: [{ name: tool, description: 'Example tool', inputSchema: { type: 'object' }, _meta: { example: true } }],
+    ...(modern ? { _meta: meta, resultType: 'complete', cacheScope: 'public', ttlMs: 180_000 } : {}),
+  } });
+  if (method === 'change') {
+    tool = 'changed';
+    send({ method: 'notifications/tools/list_changed' });
+    return send({ id, result: {} });
+  }
+  if (method === 'wait-for-cancel') return;
+  if (method === 'tools/call') return send({ id, result: {
+    initialized, callId: process.env.CODEX_TOOL_CALL_ID, version, args: params.arguments,
+  } });
+  send({ id, error: { code: -32601, message: 'Method not found' } });
+});
+`;
+const wrapper = `
+  import { StdioProxy } from ${JSON.stringify(new URL('../proxy.js', import.meta.url).href)};
+  import { DiscoveryCache } from ${JSON.stringify(new URL('../discovery-cache.js', import.meta.url).href)};
+  const [directory, fixture, starts, version] = process.argv.slice(1);
+  const launch = { command: process.execPath, args: ['--input-type=module', '-e', fixture, starts, version], env: process.env };
+  new StdioProxy({ ...launch, cache: new DiscoveryCache(launch, { directory }), shutdownMs: 700 }).connect(process.stdin, process.stdout);
+`;
+
+async function directory() {
+  await mkdir('.tmp', { recursive: true });
+  const root = await mkdtemp(resolve('.tmp', 'discovery-'));
+  const paths = { root, starts: join(root, 'starts'), version: join(root, 'version') };
+  await writeFile(paths.version, '1');
+  return paths;
+}
+
+function client(input, output, exit) {
+  const pending = new Map();
+  const notifications = [];
+  let id = 0;
+  createInterface({ input: output }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.method) notifications.push(message);
+    else pending.get(message.id)?.(message);
+  });
+  const send = message => input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  const request = (method, params) => new Promise((resolveRequest, reject) => {
+    const number = ++id;
+    const timer = setTimeout(() => { pending.delete(number); reject(new Error(`Timed out: ${method}`)); }, 6500);
+    pending.set(number, value => { clearTimeout(timer); pending.delete(number); resolveRequest(value); });
+    send({ id: number, method, params });
+  });
+  return { request, send, notifications, async close() { input.end(); await exit; } };
+}
+
+function subprocess(t, paths, callId) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', wrapper, paths.root, fixture, paths.starts, paths.version], {
+    env: { ...process.env, CODEX_TOOL_CALL_ID: callId, FIXTURE_LEGACY_ONLY: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+  });
+  const exit = once(child, 'exit');
+  const connection = client(child.stdin, child.stdout, exit);
+  t.after(() => connection.close());
+  return connection;
+}
+
+async function init(connection, params = legacy) {
+  const response = await connection.request('initialize', params);
+  assert.ok(response.result, JSON.stringify(response.error));
+  connection.send({ method: 'notifications/initialized' });
+  return response.result;
+}
+
+async function startCount(paths) {
+  try { return (await readFile(paths.starts, 'utf8')).trim().split('\n').length; }
+  catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+}
+
+function inProcess(t, paths, options = {}) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const launch = { command: process.execPath, args: ['--input-type=module', '-e', fixture, paths.starts, paths.version],
+    env: { ...process.env, FIXTURE_LEGACY_ONLY: '0' } };
+  const cache = new DiscoveryCache(launch, { directory: paths.root });
+  const proxy = new StdioProxy({ ...launch, cache, discoveryMs: 1000, idleMs: 1200, ...options });
+  const connection = client(input, output);
+  proxy.connect(input, output);
+  t.after(async () => { input.end(); await proxy.close(); output.end(); });
+  return { ...connection, proxy, cache };
+}
+
+test('a second proxy process serves discovery from the shared cache and wakes only for a real call', async t => {
+  const paths = await directory();
+  const cold = subprocess(t, paths, 'first-call-id');
+  assert.deepEqual((await cold.request('ping')).result, {});
+  assert.equal(await startCount(paths), 0);
+  assert.equal((await cold.request('server/discover', modern)).error.code, -32601);
+  const first = await init(cold);
+  const listed = (await cold.request('tools/list')).result;
+  assert.equal(listed.tools[0].description, 'Example tool');
+  await cold.close();
+
+  const warm = subprocess(t, paths, 'second-call-id');
+  assert.equal((await warm.request('server/discover', modern)).error.code, -32601);
+  assert.deepEqual(await init(warm), first);
+  assert.deepEqual((await warm.request('tools/list')).result, listed);
+  assert.equal(await startCount(paths), 1);
+  const response = await warm.request('tools/call', { name: 'first', arguments: { example: true } });
+  assert.deepEqual(response.result, { initialized: true, callId: 'second-call-id', version: '1', args: { example: true } });
+  assert.equal(await startCount(paths), 2);
+});
+
+test('the launch digest includes environment, arguments and cwd with platform-specific name handling', () => {
+  const original = { command: 'uvx', args: ['basic-memory', 'mcp'], cwd: process.cwd(),
+    env: { A: 'one', B: 'two', CODEX_TOOL_CALL_ID: 'first', OPTIONAL: 'abc' }, excludeEnv: ['OPTIONAL'], platform: 'win32' };
+  const key = launchKey(original);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal(key, launchKey({ ...original, env: { codex_tool_call_id: 'second', optional: 'xyz', b: 'two', a: 'one' } }));
+  assert.notEqual(key, launchKey({ ...original, env: { ...original.env, B: 'different' } }));
+  assert.notEqual(key, launchKey({ ...original, command: 'other-uvx' }));
+  assert.notEqual(key, launchKey({ ...original, args: ['basic-memory', 'mcp', 'extra'] }));
+  assert.notEqual(key, launchKey({ ...original, cwd: join(process.cwd(), 'other') }));
+  assert.notEqual(key, launchKey({ ...original, platform: 'linux', env: { ...original.env, A: undefined, a: 'one' } }));
+});
+
+test('malformed and expired entries miss, while hits preserve expiry and stale writes cannot undo invalidation', async () => {
+  const paths = await directory();
+  const launch = { command: 'fixture', args: [], env: { PASSWORD: 'synthetic-secret' } };
+  const cache = new DiscoveryCache(launch, { directory: paths.root, ttlMs: 10000 });
+  const request = { key: 'fixture-key', method: 'initialize', modern: false, generation: cache.generation() };
+  const payload = { result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } };
+  cache.save(request, { result: { ...payload.result, mcpSessionId: 'do-not-store' } });
+  assert.equal(cache.get(request.key, request.method), null);
+  cache.save(request, payload);
+  const before = await readFile(cache.file, 'utf8');
+  assert.ok(!before.includes('synthetic-secret'));
+  const entry = JSON.parse(before).entries[request.key];
+  assert.equal(entry.expiresAt - entry.createdAt, 10000);
+  assert.equal(new DiscoveryCache(launch, { directory: paths.root }).ttlMs, 600_000);
+  assert.deepEqual(cache.get(request.key, request.method), payload);
+  assert.equal(await readFile(cache.file, 'utf8'), before);
+  const expired = JSON.parse(before);
+  expired.entries[request.key].expiresAt = Date.now() - 1;
+  await writeFile(cache.file, JSON.stringify(expired));
+  assert.equal(cache.get(request.key, request.method), null);
+  await writeFile(cache.file, 'broken json');
+  assert.equal(cache.get(request.key, request.method), null);
+  cache.save(request, payload);
+  cache.invalidate();
+  cache.save(request, payload);
+  assert.equal(cache.get(request.key, request.method), null);
+});
+
+test('ping and cached discovery leave the idle deadline alone and forward list changes', async t => {
+  const paths = await directory();
+  const s = inProcess(t, paths);
+  await init(s);
+  const first = await s.request('tools/list');
+  const deadline = s.proxy.timer;
+  assert.ok(deadline);
+  assert.equal(s.proxy.delay, s.proxy.discoveryMs);
+  assert.deepEqual((await s.request('ping')).result, {});
+  assert.deepEqual((await s.request('tools/list')).result, first.result);
+  assert.equal(s.proxy.timer, deadline);
+  await s.request('change');
+  assert.equal(s.proxy.delay, s.proxy.idleMs);
+  assert.ok(s.notifications.some(message => message.method === 'notifications/tools/list_changed'));
+  assert.equal((await s.request('tools/list')).result.tools[0].name, 'changed');
+});
+
+test('a changed upstream version invalidates the shared catalogue when the next operation wakes it', async t => {
+  const paths = await directory();
+  const first = inProcess(t, paths);
+  await init(first);
+  await first.request('tools/list');
+  await first.proxy.stop();
+  await writeFile(paths.version, '2');
+  const next = inProcess(t, paths);
+  assert.equal((await init(next)).serverInfo.version, '1');
+  assert.equal(await startCount(paths), 1);
+  assert.equal((await next.request('tools/call', { name: 'first' })).result.version, '2');
+  const later = inProcess(t, paths);
+  assert.equal((await init(later)).serverInfo.version, '2');
+  assert.equal(await startCount(paths), 2);
+  await later.request('tools/list');
+  assert.equal(await startCount(paths), 3);
+});
+
+test('modern discovery preserves metadata and does not expose legacy ping', async t => {
+  const paths = await directory();
+  const first = inProcess(t, paths);
+  assert.equal((await first.request('ping', modern)).error.code, -32601);
+  assert.equal(await startCount(paths), 0);
+  const actual = (await first.request('server/discover', modern)).result;
+  await first.request('tools/list', modern);
+  const warm = inProcess(t, paths);
+  const cached = (await warm.request('server/discover', modern)).result;
+  assert.ok(cached.ttlMs > 0 && cached.ttlMs <= actual.ttlMs);
+  assert.deepEqual({ ...cached, ttlMs: actual.ttlMs }, actual);
+  assert.equal((await warm.request('tools/list', modern)).result.tools[0].name, 'first');
+  assert.equal((await warm.request('ping')).error.code, -32601);
+  assert.equal(await startCount(paths), 1);
+  assert.equal((await warm.request('tools/call', { ...modern, name: 'first' })).result.initialized, false);
+  assert.equal(await startCount(paths), 2);
+});
+
+test('cancellation reaches upstream and releases an unanswered cancelled request', async t => {
+  const paths = await directory();
+  const s = inProcess(t, paths, { idleMs: 150 });
+  await init(s);
+  s.send({ id: 71, method: 'wait-for-cancel' });
+  s.send({ method: 'notifications/cancelled', params: { requestId: 71 } });
+  const deadline = Date.now() + 3500;
+  while (s.proxy.child && Date.now() < deadline) await sleep(20);
+  assert.ok(s.notifications.some(message => message.params?.data === 71));
+  assert.equal(s.proxy.child, null);
+});
