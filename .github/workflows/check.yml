@@ -1,0 +1,32 @@
+name: Checks
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          python-version: '3.12'
+      - run: npm ci --ignore-scripts
+      - run: npm run release:prepare
+      - name: Verify packed CLI and MCP outside checkout
+        shell: bash
+        run: |
+          archive="$(pwd)/.tmp/releases/mcp-basic-memory-$(node -p 'require("./package.json").version').tgz"
+          npx -y --package "$archive" -- mcp-basic-memory --version
+          npx -y --package "$archive" -- mcp-basic-memory --help
+          node scripts/smoke.mjs npx -y --package "$archive" -- mcp-basic-memory

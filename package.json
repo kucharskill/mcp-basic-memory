@@ -1,0 +1,19 @@
+{
+  "name": "mcp-basic-memory",
+  "version": "0.1.0",
+  "description": "On-demand stdio proxy for Basic Memory with idle shutdown.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {"type": "git", "url": "git+https://github.com/kucharskill/mcp-basic-memory.git"},
+  "homepage": "https://github.com/kucharskill/mcp-basic-memory#readme",
+  "bugs": {"url": "https://github.com/kucharskill/mcp-basic-memory/issues"},
+  "bin": {"mcp-basic-memory": "cli.js"},
+  "files": ["cli.js", "proxy.js", "README.md", "LICENSE"],
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "check": "node --check cli.js && node --check proxy.js && node --test test/*.test.js",
+    "release:prepare": "npm run check && node scripts/prepare-release.mjs",
+    "release:publish": "node scripts/publish-release.mjs"
+  },
+  "publishConfig": {"access": "public"}
+}
