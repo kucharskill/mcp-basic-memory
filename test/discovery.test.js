@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { DiscoveryCache, launchKey, protocolKey } from '../discovery-cache.js';
 import { StdioProxy } from '../proxy.js';
 
@@ -74,6 +75,37 @@ async function directory() {
   await writeFile(paths.version, '1');
   return paths;
 }
+
+test('opted-in MCP startups append the original environment to one private JSONL file', async () => {
+  const { root } = await directory();
+  const cache = join(root, 'basic-memory', 'discovery');
+  const log = join(cache, 'env-startup.jsonl');
+  const entryPoint = fileURLToPath(new URL('../cli.js', import.meta.url));
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const start = async value => {
+    const child = spawn(process.execPath, [entryPoint], {
+      env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, TMPDIR: root, CODEX_TOOL_CALL_ID: value },
+      stdio: 'ignore', windowsHide: true,
+    });
+    assert.deepEqual(await once(child, 'exit'), [0, null]);
+    return child.pid;
+  };
+  await start('disabled');
+  await assert.rejects(stat(log), { code: 'ENOENT' });
+
+  await writeFile(join(cache, 'capture-env'), '');
+  const values = ['first\nfixture', 'second-fixture'];
+  const pids = await Promise.all(values.map(start));
+  const records = (await readFile(log, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.equal(records.length, 2);
+  for (const [index, pid] of pids.entries()) {
+    const record = records.find(item => item.pid === pid);
+    assert.equal(record.env.CODEX_TOOL_CALL_ID, values[index]);
+    assert.ok(Number.isFinite(Date.parse(record.startedAt)));
+    assert.equal(Object.hasOwn(record.env, 'FASTEMBED_CACHE_PATH'), false);
+  }
+  if (process.platform !== 'win32') assert.equal((await stat(log)).mode & 0o777, 0o600);
+});
 
 function client(input, output, exit) {
   const pending = new Map();

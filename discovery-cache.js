@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -8,10 +8,25 @@ export const protocolKey = 'io.modelcontextprotocol/protocolVersion';
 const serverInfoKey = 'io.modelcontextprotocol/serverInfo';
 const defaultTtl = 600_000;
 const maxBytes = 4 * 1024 * 1024;
+const cacheDirectory = join(tmpdir(), 'basic-memory', 'discovery');
+const isPrivate = entry => !process.getuid || (entry.uid === process.getuid() && !(entry.mode & 0o077));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const ordered = value => Array.isArray(value) ? value.map(ordered) : object(value)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
+
+export function captureStartupEnvironment() {
+  try {
+    if (!lstatSync(join(cacheDirectory, 'capture-env'), { throwIfNoEntry: false })?.isFile()) return;
+    const directory = lstatSync(cacheDirectory);
+    if (!directory.isDirectory() || !isPrivate(directory)) return;
+    const file = join(cacheDirectory, 'env-startup.jsonl');
+    const existing = lstatSync(file, { throwIfNoEntry: false });
+    if (existing && (!existing.isFile() || !isPrivate(existing))) return;
+    const record = { pid: process.pid, startedAt: new Date().toISOString(), env: process.env };
+    appendFileSync(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+  } catch { /* startup capture is optional */ }
+}
 
 export function launchKey({ command, args, cwd, env, excludeEnv = [], platform = process.platform }) {
   const name = key => platform === 'win32' ? key.toUpperCase() : key;
@@ -88,7 +103,7 @@ function cacheable(method, payload, modern) {
 }
 
 export class DiscoveryCache {
-  constructor(launch, { directory = join(tmpdir(), 'basic-memory', 'discovery'), ttlMs = defaultTtl,
+  constructor(launch, { directory = cacheDirectory, ttlMs = defaultTtl,
     excludeEnv = [] } = {}) {
     this.directory = directory;
     this.ttlMs = Number.isSafeInteger(ttlMs) && ttlMs >= 0 ? ttlMs : defaultTtl;
@@ -103,7 +118,7 @@ export class DiscoveryCache {
       // TEMP may be shared between OS users. Only trust a private directory.
       mkdirSync(this.directory, { recursive: true, mode: 0o700 });
       const directory = lstatSync(this.directory);
-      if (!directory.isDirectory() || (process.getuid && (directory.uid !== process.getuid() || (directory.mode & 0o077)))) return null;
+      if (!directory.isDirectory() || !isPrivate(directory)) return null;
       const marker = statSync(this.generationFile, { throwIfNoEntry: false });
       if (!marker) return '';
       if (!marker.isFile() || marker.size !== 36) return 'invalid';

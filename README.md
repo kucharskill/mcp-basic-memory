@@ -22,6 +22,8 @@ Proxy instances share eligible discovery responses in `basic-memory/discovery` u
 
 Cache entries are keyed by the upstream command, arguments, working directory and environment. `CODEX_TOOL_CALL_ID` is excluded by default. Set `MCP_BASIC_MEMORY_CACHE_IGNORE_ENV` to a comma-separated list of additional variable names to exclude from the key. The upstream still receives those variables. The cache holds discovery metadata and tool schemas. It does not hold tool results or environment values.
 
+To compare the environments supplied by the MCP client, create an empty `capture-env` file in the `basic-memory/discovery` temporary directory. Each new proxy appends one JSON record with its PID, start time and original environment to `env-startup.jsonl`. This file can contain credentials. Keep it local and remove the marker to end capture.
+
 At shutdown, the proxy closes upstream stdin and gives Basic Memory up to one minute to finish cleanup. If the launcher remains running, the proxy terminates its process tree. The same shutdown applies when the client disconnects.
 
 Basic Memory owns project paths, configuration, indexes, model selection and credentials. Existing `BASIC_MEMORY_*` settings are inherited. The proxy supplies a default `FASTEMBED_CACHE_PATH` only when that variable is unset. Basic Memory's explicit `semantic_embedding_cache_dir` takes precedence. The fallback directory is `basic-memory/fastembed` under the platform's user cache (`%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, and `$XDG_CACHE_HOME` or `~/.cache` on Linux). `uv` manages its own environment cache.

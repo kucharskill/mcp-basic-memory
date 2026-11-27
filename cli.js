@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { StdioProxy } from './proxy.js';
-import { DiscoveryCache } from './discovery-cache.js';
+import { captureStartupEnvironment, DiscoveryCache } from './discovery-cache.js';
 
 const args = process.argv.slice(2);
 if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
@@ -15,6 +15,7 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
   console.error('Unknown argument. Run mcp-basic-memory --help.');
   process.exitCode = 2;
 } else {
+  captureStartupEnvironment();
   const env = { ...process.env };
   if (!env.FASTEMBED_CACHE_PATH) {
     let cache;
