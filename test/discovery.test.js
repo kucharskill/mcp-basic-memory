@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
@@ -59,7 +59,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'wait-for-cancel') return;
   if (method === 'tools/call') return send({ id, result: {
-    initialized, callId: process.env.CODEX_TOOL_CALL_ID, version, args: params.arguments,
+    initialized, callId: process.env.CODEX_TOOL_CALL_ID, version, args: params.arguments, cwd: process.cwd(),
     launcher: Object.fromEntries(${JSON.stringify(Object.keys(launcherEnv('')))}.map(name => [name, process.env[name]])),
   } });
   send({ id, error: { code: -32601, message: 'Method not found' } });
@@ -132,12 +132,13 @@ function client(input, output, exit) {
   return { request, send, notifications, async close() { input.end(); await exit; } };
 }
 
-function subprocess(t, paths, callId) {
+function subprocess(t, paths, callId, cwd) {
   const overrides = launcherEnv(callId);
   const overrideNames = new Set(Object.keys(overrides).map(name => name.toUpperCase()));
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !overrideNames.has(name.toUpperCase())));
   const child = spawn(process.execPath, ['--input-type=module', '-e', wrapper, paths.root, fixture, paths.starts, paths.version], {
-    env: { ...inherited, ...overrides, CODEX_TOOL_CALL_ID: callId, FIXTURE_LEGACY_ONLY: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    cwd, env: { ...inherited, ...overrides, CODEX_TOOL_CALL_ID: callId, FIXTURE_LEGACY_ONLY: '1' },
+    stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
   });
   const exit = once(child, 'exit');
   const connection = client(child.stdin, child.stdout, exit);
@@ -170,9 +171,9 @@ function inProcess(t, paths, options = {}) {
   return { ...connection, proxy, cache };
 }
 
-test('a second proxy process serves discovery from the shared cache and wakes only for a real call', async t => {
+test('proxies in different working directories share discovery and the backend keeps the caller working directory', async t => {
   const paths = await directory();
-  const cold = subprocess(t, paths, 'first-call-id');
+  const cold = subprocess(t, paths, 'first-call-id', paths.root);
   assert.deepEqual((await cold.request('ping')).result, {});
   assert.equal(await startCount(paths), 0);
   assert.equal((await cold.request('server/discover', modern)).error.code, -32601);
@@ -181,18 +182,20 @@ test('a second proxy process serves discovery from the shared cache and wakes on
   assert.equal(listed.tools[0].description, 'Example tool');
   await cold.close();
 
-  const warm = subprocess(t, paths, 'second-call-id');
+  const warmCwd = join(paths.root, 'another-working-directory');
+  await mkdir(warmCwd);
+  const warm = subprocess(t, paths, 'second-call-id', warmCwd);
   assert.equal((await warm.request('server/discover', modern)).error.code, -32601);
   assert.deepEqual(await init(warm), first);
   assert.deepEqual((await warm.request('tools/list')).result, listed);
   assert.equal(await startCount(paths), 1);
   const response = await warm.request('tools/call', { name: 'first', arguments: { example: true } });
   assert.deepEqual(response.result, { initialized: true, callId: 'second-call-id', version: '1', args: { example: true },
-    launcher: launcherEnv('second-call-id') });
+    cwd: await realpath(warmCwd), launcher: launcherEnv('second-call-id') });
   assert.equal(await startCount(paths), 2);
 });
 
-test('the launch digest includes environment, arguments and cwd with platform-specific name handling', () => {
+test('the launch digest includes environment and arguments with platform-specific name handling', () => {
   const original = { command: 'uvx', args: ['basic-memory', 'mcp'], cwd: process.cwd(),
     env: { A: 'one', B: 'two', CODEX_TOOL_CALL_ID: 'first', OPTIONAL: 'abc' }, excludeEnv: ['OPTIONAL'], platform: 'win32' };
   const key = launchKey(original);
@@ -201,7 +204,7 @@ test('the launch digest includes environment, arguments and cwd with platform-sp
   assert.notEqual(key, launchKey({ ...original, env: { ...original.env, B: 'different' } }));
   assert.notEqual(key, launchKey({ ...original, command: 'other-uvx' }));
   assert.notEqual(key, launchKey({ ...original, args: ['basic-memory', 'mcp', 'extra'] }));
-  assert.notEqual(key, launchKey({ ...original, cwd: join(process.cwd(), 'other') }));
+  assert.equal(key, launchKey({ ...original, cwd: join(process.cwd(), 'other') }));
   assert.notEqual(key, launchKey({ ...original, platform: 'linux', env: { ...original.env, A: undefined, a: 'one' } }));
 });
 

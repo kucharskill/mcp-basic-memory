@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 export const legacyVersions = new Set(['2024-10-07', '2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
 export const protocolKey = 'io.modelcontextprotocol/protocolVersion';
@@ -28,7 +28,7 @@ export function captureStartupEnvironment() {
   } catch { /* startup capture is optional */ }
 }
 
-export function launchKey({ command, args, cwd, env, excludeEnv = [], platform = process.platform }) {
+export function launchKey({ command, args, env, excludeEnv = [], platform = process.platform }) {
   const name = key => platform === 'win32' ? key.toUpperCase() : key;
   const excluded = new Set([name('CODEX_TOOL_CALL_ID'), ...excludeEnv.map(name)]);
   const variables = new Map();
@@ -40,7 +40,7 @@ export function launchKey({ command, args, cwd, env, excludeEnv = [], platform =
       variables.set(normalized, String(env[key]));
     }
   }
-  return digest([command, args, resolve(cwd ?? process.cwd()), [...variables.keys()].sort().map(key => [key, variables.get(key)])]);
+  return digest([command, args, [...variables.keys()].sort().map(key => [key, variables.get(key)])]);
 }
 
 export function discoveryKey(message, legacy) {
