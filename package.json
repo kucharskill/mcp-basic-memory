@@ -1,6 +1,6 @@
 {
   "name": "mcp-basic-memory",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "On-demand stdio proxy for Basic Memory with idle shutdown.",
   "type": "module",
   "license": "MIT",

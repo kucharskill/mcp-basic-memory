@@ -14,6 +14,13 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const ordered = value => Array.isArray(value) ? value.map(ordered) : object(value)
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
+const discoveryLists = new Map([
+  ['tools/list', 'tools'],
+  ['prompts/list', 'prompts'],
+  ['resources/list', 'resources'],
+  ['resources/templates/list', 'resourceTemplates'],
+]);
+export const discoveryMethods = new Set(['initialize', 'server/discover', ...discoveryLists.keys()]);
 
 export function captureStartupEnvironment() {
   try {
@@ -30,11 +37,11 @@ export function captureStartupEnvironment() {
 
 export function launchKey({ command, args, env, excludeEnv = [], platform = process.platform }) {
   const name = key => platform === 'win32' ? key.toUpperCase() : key;
-  const excluded = new Set([name('CODEX_TOOL_CALL_ID'), ...excludeEnv.map(name)]);
+  const excluded = new Set(excludeEnv.map(name));
   const variables = new Map();
   for (const key of Object.keys(env).sort()) {
     const upper = key.toUpperCase();
-    if (upper === 'PATH' || upper.startsWith('INIT_') || upper.startsWith('NPM_')) continue;
+    if (upper === 'PATH' || upper === 'CODEX_TOOL_CALL_ID' || upper.startsWith('INIT_') || upper.startsWith('NPM_')) continue;
     const normalized = name(key);
     if (!excluded.has(normalized) && !variables.has(normalized) && env[key] !== undefined) {
       variables.set(normalized, String(env[key]));
@@ -45,12 +52,12 @@ export function launchKey({ command, args, env, excludeEnv = [], platform = proc
 
 export function discoveryKey(message, legacy) {
   const { method, params = {} } = message;
-  if (!object(params) || params.cursor != null || params.inputResponses != null || params.requestState != null) return null;
+  if (!object(params) || params.cursor != null || params.inputResponses != null || transientMetadata(params)) return null;
   if (method === 'initialize' && legacyVersions.has(params.protocolVersion)) return digest([method, ordered(params)]);
-  if ((method === 'tools/list' || method === 'server/discover') && typeof params._meta?.[protocolKey] === 'string') {
+  if ((discoveryLists.has(method) || method === 'server/discover') && typeof params._meta?.[protocolKey] === 'string') {
     return digest([method, ordered(params)]);
   }
-  if (method === 'tools/list' && legacy) return digest([method, legacy, ordered(params)]);
+  if (discoveryLists.has(method) && legacy) return digest([method, legacy, ordered(params)]);
   return null;
 }
 
@@ -70,9 +77,12 @@ export function legacyHandshake(result) {
   return object(result) && typeof result.protocolVersion === 'string' && object(result.capabilities) && implementation(result.serverInfo);
 }
 
-function sessionMetadata(value) {
-  return Array.isArray(value) ? value.some(sessionMetadata) : object(value) &&
-    Object.entries(value).some(([key, item]) => /session[_-]?id$/i.test(key) || sessionMetadata(item));
+function transientMetadata(value) {
+  return Array.isArray(value) ? value.some(transientMetadata) : object(value) &&
+    Object.entries(value).some(([key, item]) => {
+      if (item == null) return false;
+      return /(?:session|progress)[_-]?(?:id|token)$|request[_-]?state$/i.test(key) || transientMetadata(item);
+    });
 }
 
 function cacheable(method, payload, modern) {
@@ -83,25 +93,26 @@ function cacheable(method, payload, modern) {
   }
   const result = payload.result;
   if (!object(result)) return false;
-  const common = modern ? ['resultType', 'ttlMs', 'cacheScope', '_meta'] : ['_meta'];
-  if (modern && (result.resultType !== 'complete' || !Number.isSafeInteger(result.ttlMs) || result.ttlMs <= 0 ||
-      !['public', 'private'].includes(result.cacheScope) || (result._meta !== undefined &&
-      (!object(result._meta) || Object.keys(result._meta).some(key => key !== serverInfoKey))))) return false;
-  if (result.instructions !== undefined && typeof result.instructions !== 'string') return false;
+  if ((modern || result.resultType !== undefined) && result.resultType !== 'complete') return false;
   if (method === 'initialize') {
-    return !modern && legacyHandshake(result) && legacyVersions.has(result.protocolVersion) && !sessionMetadata(result) &&
-      Object.keys(result).every(key => ['protocolVersion', 'capabilities', 'serverInfo', 'instructions'].includes(key));
+    return !modern && legacyHandshake(result) && legacyVersions.has(result.protocolVersion) && !transientMetadata(result);
   }
   if (method === 'server/discover') {
     return modern && object(result.capabilities) && Array.isArray(result.supportedVersions) && result.supportedVersions.length > 0 &&
-      result.supportedVersions.every(version => typeof version === 'string') && !sessionMetadata(result) &&
-      Object.keys(result).every(key => [...common, 'supportedVersions', 'capabilities', 'instructions'].includes(key));
+      result.supportedVersions.every(version => typeof version === 'string') && !transientMetadata(result);
   }
-  return method === 'tools/list' && !sessionMetadata(result._meta) && result.nextCursor === undefined &&
-    Object.keys(result).every(key => [...common, 'tools'].includes(key)) && Array.isArray(result.tools) &&
-    result.tools.every(tool => object(tool) && typeof tool.name === 'string' && tool.name.length > 0 &&
-      object(tool.inputSchema) && tool.inputSchema.type === 'object' &&
-      !sessionMetadata(Object.fromEntries(Object.entries(tool).filter(([key]) => key !== 'inputSchema' && key !== 'outputSchema'))));
+  const listField = discoveryLists.get(method);
+  if (!listField || result.nextCursor != null) return false;
+  const { [listField]: items, ...metadata } = result;
+  if (!Array.isArray(items) || transientMetadata(metadata)) return false;
+  if (method !== 'tools/list') return items.every(item => object(item) && !transientMetadata(item));
+  return items.every(tool => {
+    if (!object(tool)) return false;
+    // Tool schemas describe caller input and output, including fields that may name session IDs.
+    const { inputSchema, outputSchema, ...descriptor } = tool;
+    return typeof tool.name === 'string' && tool.name.length > 0 && object(inputSchema) &&
+      inputSchema.type === 'object' && !transientMetadata(descriptor);
+  });
 }
 
 export class DiscoveryCache {
@@ -165,9 +176,6 @@ export class DiscoveryCache {
         !Number.isSafeInteger(entry.createdAt) || entry.createdAt > now || !Number.isSafeInteger(entry.expiresAt) ||
         now >= Math.min(entry.expiresAt, entry.createdAt + this.ttlMs) ||
         !cacheable(method, entry.payload, entry.modern) || this.generation() !== generation) return null;
-    if (entry.modern && entry.payload.result) {
-      entry.payload.result.ttlMs = Math.min(entry.expiresAt, entry.createdAt + this.ttlMs) - now;
-    }
     return entry.payload;
   }
 
@@ -177,7 +185,7 @@ export class DiscoveryCache {
     if (identity && data.identity && identity !== data.identity) return;
     if (identity) data.identity = identity;
     const createdAt = Date.now();
-    const expiresAt = createdAt + Math.min(this.ttlMs, payload.result?.ttlMs ?? this.ttlMs);
+    const expiresAt = createdAt + this.ttlMs;
     const entries = Object.entries(data.entries).filter(([id, value]) => id !== key && value?.expiresAt > createdAt).slice(-15);
     data.entries = Object.fromEntries([...entries, [key, { method, modern, createdAt, expiresAt, payload }]]);
     const content = JSON.stringify(data);

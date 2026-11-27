@@ -31,7 +31,9 @@ let tool = 'first';
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
   const modern = Boolean(params?._meta?.['io.modelcontextprotocol/protocolVersion']);
-  const meta = { 'io.modelcontextprotocol/serverInfo': serverInfo };
+  const meta = { 'io.modelcontextprotocol/serverInfo': serverInfo, 'fixture/extra': { number: 1 } };
+  const modernFields = { _meta: meta, resultType: 'complete', cacheScope: 'private', ttlMs: 0,
+    extraResultField: { format: 'fixture' } };
   if (method === 'notifications/initialized') { initialized = true; return; }
   if (method === 'notifications/cancelled') {
     send({ method: 'notifications/message', params: { data: params.requestId } });
@@ -39,19 +41,22 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'initialize') return send({ id, result: {
     protocolVersion: params.protocolVersion === '2024-11-05' ? '2024-11-05' : '2025-11-25',
-    serverInfo, capabilities, instructions: 'Example instructions',
+    serverInfo, capabilities, instructions: 'Example instructions', extraInitializationField: { example: true },
   } });
   if (method === 'server/discover' && process.env.FIXTURE_LEGACY_ONLY === '1') {
     return send({ id, error: { code: -32601, message: 'Method not found' } });
   }
   if (method === 'server/discover') return send({ id, result: {
-    supportedVersions: ['2026-07-28'], capabilities, _meta: meta,
-    resultType: 'complete', cacheScope: 'public', ttlMs: 180_000,
+    supportedVersions: ['2026-07-28'], capabilities, ...modernFields,
   } });
   if (method === 'tools/list') return send({ id, result: {
-    tools: [{ name: tool, description: 'Example tool', inputSchema: { type: 'object' }, _meta: { example: true } }],
-    ...(modern ? { _meta: meta, resultType: 'complete', cacheScope: 'public', ttlMs: 180_000 } : {}),
+    tools: [{ name: tool, description: 'Example tool',
+      inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } } },
+      outputSchema: { type: 'object' }, annotations: { readOnlyHint: true }, _meta: { example: true }, extraToolField: 7 }],
+    ...(modern ? modernFields : {}),
   } });
+  const lists = { 'prompts/list': 'prompts', 'resources/list': 'resources', 'resources/templates/list': 'resourceTemplates' };
+  if (Object.hasOwn(lists, method)) return send({ id, result: { [lists[method]]: [], ...(modern ? modernFields : {}) } });
   if (method === 'change') {
     tool = 'changed';
     send({ method: 'notifications/tools/list_changed' });
@@ -211,10 +216,10 @@ test('the launch digest includes environment and arguments with platform-specifi
 test('the launch digest ignores PATH, INIT_* and NPM_* case-insensitively on each platform', () => {
   const launch = { command: 'uvx', args: ['basic-memory', 'mcp'], cwd: process.cwd() };
   const stable = { BASIC_MEMORY_CONFIG_DIR: '/fixture', PATH_SUFFIX: 'kept' };
-  const first = { ...stable, ...launcherEnv('first'), INIT_OTHER: 'one', NPM_OTHER: 'one' };
+  const first = { ...stable, ...launcherEnv('first'), INIT_OTHER: 'one', NPM_OTHER: 'one', CODEX_TOOL_CALL_ID: 'a' };
   const second = {
     ...stable, pAtH: 'new-path', iNiT_cWd: 'new-cwd', Init_Other: 'two',
-    NpM_Config_Local_Prefix: 'new-prefix', NPM_PACKAGE_JSON: 'new-package', npm_Other: 'two',
+    NpM_Config_Local_Prefix: 'new-prefix', NPM_PACKAGE_JSON: 'new-package', npm_Other: 'two', codex_tool_call_id: 'b',
   };
   for (const platform of ['win32', 'linux']) {
     const key = launchKey({ ...launch, platform, env: first });
@@ -287,22 +292,54 @@ test('a changed upstream version invalidates the shared catalogue when the next 
   assert.equal(await startCount(paths), 3);
 });
 
-test('modern discovery preserves metadata and does not expose legacy ping', async t => {
+test('modern discovery replays complete results for the local TTL even when upstream ttlMs is zero', async t => {
   const paths = await directory();
   const first = inProcess(t, paths);
   assert.equal((await first.request('ping', modern)).error.code, -32601);
   assert.equal(await startCount(paths), 0);
-  const actual = (await first.request('server/discover', modern)).result;
-  await first.request('tools/list', modern);
+  const methods = ['server/discover', 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list'];
+  const results = new Map();
+  for (const method of methods) {
+    const response = await first.request(method, modern);
+    assert.equal(response.result.ttlMs, 0);
+    results.set(method, response.result);
+    assert.equal(first.proxy.delay, first.proxy.discoveryMs);
+  }
+  const disk = JSON.parse(await readFile(first.cache.file, 'utf8'));
+  assert.equal(Object.keys(disk.entries).length, methods.length);
+  for (const { createdAt, expiresAt } of Object.values(disk.entries)) assert.equal(expiresAt - createdAt, 600_000);
+  await first.proxy.stop();
   const warm = inProcess(t, paths);
-  const cached = (await warm.request('server/discover', modern)).result;
-  assert.ok(cached.ttlMs > 0 && cached.ttlMs <= actual.ttlMs);
-  assert.deepEqual({ ...cached, ttlMs: actual.ttlMs }, actual);
-  assert.equal((await warm.request('tools/list', modern)).result.tools[0].name, 'first');
+  assert.equal((await warm.request('ping', modern)).error.code, -32601);
+  assert.equal((await warm.request('ping', modern)).error.code, -32601);
+  for (const method of methods) assert.deepEqual((await warm.request(method, modern)).result, results.get(method));
+  assert.equal(results.get('tools/list').tools[0].extraToolField, 7);
   assert.equal((await warm.request('ping')).error.code, -32601);
   assert.equal(await startCount(paths), 1);
   assert.equal((await warm.request('tools/call', { ...modern, name: 'first' })).result.initialized, false);
   assert.equal(await startCount(paths), 2);
+  assert.equal(warm.proxy.delay, warm.proxy.idleMs);
+  assert.equal(Object.keys(JSON.parse(await readFile(first.cache.file, 'utf8')).entries).length, methods.length);
+});
+
+test('transient metadata and incomplete discovery are forwarded without shared replay', async t => {
+  const paths = await directory();
+  const s = inProcess(t, paths);
+  const progress = { _meta: { ...modern._meta, progressToken: 'fixture-progress' } };
+  assert.ok((await s.request('tools/list', progress)).result);
+  const response = { resultType: 'complete', tools: [] };
+  const key = 'uncacheable';
+  const entry = { key, method: 'tools/list', modern: true, generation: s.cache.generation() };
+  for (const result of [
+    { ...response, _meta: { 'vendor/session-id': 'fixture-session' } },
+    { ...response, extra: { progressToken: 12 } },
+    { ...response, resultType: 'input_required' },
+    { ...response, nextCursor: 'fixture-page' },
+  ]) {
+    s.cache.save(entry, { result });
+    assert.equal(s.cache.get(key, entry.method), null);
+  }
+  await assert.rejects(stat(s.cache.file), { code: 'ENOENT' });
 });
 
 test('cancellation reaches upstream and releases an unanswered cancelled request', async t => {

@@ -2,9 +2,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { backendIdentity, discoveryKey, legacyContext, legacyHandshake, legacyVersions, protocolKey } from './discovery-cache.js';
+import { backendIdentity, discoveryKey, discoveryMethods, legacyContext, legacyHandshake, legacyVersions, protocolKey } from './discovery-cache.js';
 
-const discoveryMethods = new Set(['initialize', 'server/discover', 'tools/list']);
 const listChanged = /^notifications\/(tools|resources|prompts)\/list_changed$/;
 const report = message => process.stderr.write(`mcp-basic-memory: ${message}\n`);
 
