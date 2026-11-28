@@ -16,6 +16,8 @@ args = ["-y", "--prefer-online", "mcp-basic-memory@latest"]
 startup_timeout_sec = 180
 ```
 
+To limit the impact of duplicate and orphaned MCP processes reported in Codex and Claude Code, we recommend running this and other local stdio MCP servers through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
+
 Use `bm_fields(project="main", path="/", output_format="json")` to inventory YAML fields and observed values across indexed Markdown files in a local project. Basic Memory supplies the file list. The launcher reads current frontmatter from those files, counts each value once per file, and groups issues by reason with up to two example paths. Pass `issue_code` for every path with a specific issue. Use `fields`, `value_limit`, and `value_page` to narrow or page through the values. Changes on disk may appear before Basic Memory refreshes its search index.
 
 To compare the environments supplied by the MCP client, create an empty `capture-env` file in the `basic-memory/discovery` temporary directory. Each new proxy appends one JSON record with its PID, start time and original environment to `env-startup.jsonl`. This file can contain credentials. Keep it local and remove the marker to end capture.
