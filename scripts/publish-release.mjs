@@ -6,11 +6,26 @@ import { setTimeout as delay } from 'node:timers/promises';
 const manifest = JSON.parse(await readFile('.tmp/releases/package-manifest.json', 'utf8'));
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/, 'The main branch publishes stable versions');
 
+async function registryVersion() {
+  const endpoint = `https://registry.npmjs.org/${manifest.name}/${manifest.version}`;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(`${endpoint}?verify=${Date.now()}`, {
+        headers: { 'Cache-Control': 'no-cache', Connection: 'close' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status !== 429 && response.status < 500) return response;
+      if (attempt === 3) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+    await delay(attempt * 1_000);
+  }
+}
+
 async function alreadyPublished() {
-  const response = await fetch(`https://registry.npmjs.org/${manifest.name}/${manifest.version}?verify=${Date.now()}`, {
-    headers: { 'Cache-Control': 'no-cache' },
-    signal: AbortSignal.timeout(15_000),
-  });
+  const response = await registryVersion();
   if (response.status === 404) return false;
   assert.ok(response.ok, `Registry check failed (${response.status})`);
   const published = await response.json();
