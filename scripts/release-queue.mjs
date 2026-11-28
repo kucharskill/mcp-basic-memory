@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 const baseTag = 'v0.1.5';
 const packageFiles = ['package-lock.json', 'package.json'];
+const workflowDirectory = '.github/workflows';
+const mainRef = 'refs/heads/main:refs/remotes/origin/main';
 const bot = {
   GIT_AUTHOR_NAME: 'github-actions[bot]', GIT_COMMITTER_NAME: 'github-actions[bot]',
   GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
@@ -63,8 +65,9 @@ function tagTarget(cwd, entry) {
     assert.equal(metadata.version, entry.version);
     if (file === 'package-lock.json') assert.equal(metadata.packages[''].version, entry.version);
   }
-  assert.ok(lines(git(cwd, 'diff', '--name-only', entry.source, target)).every(file => packageFiles.includes(file)),
-    `${entry.tag} changes files other than package metadata`);
+  const changed = lines(git(cwd, 'diff', '--name-only', entry.source, target));
+  assert.ok(changed.every(file => packageFiles.includes(file) || file.startsWith(`${workflowDirectory}/`)),
+    `${entry.tag} changes files other than package metadata and workflow files`);
   return target;
 }
 
@@ -102,7 +105,10 @@ function prepare(cwd, entry) {
   return { manifest, archive };
 }
 
-function versionCommit(cwd, entry) {
+function versionCommit(cwd, entry, workflowSource) {
+  // GitHub restricts tags pointing to workflow files that differ from its default
+  // branch. Workflow files are outside the npm archive prepared from the source.
+  git(cwd, 'restore', `--source=${workflowSource}`, '--staged', '--worktree', '--', workflowDirectory);
   git(cwd, 'add', '--', ...packageFiles);
   const tree = git(cwd, 'write-tree');
   const date = git(cwd, 'show', '-s', '--format=%cI', entry.source);
@@ -125,7 +131,8 @@ async function release(cwd, scratch, entry) {
   try {
     console.log(`Preparing ${entry.tag} from ${entry.source}`);
     const { manifest, archive } = prepare(worktree, entry);
-    const versioned = versionCommit(worktree, entry);
+    if (!target) git(cwd, 'fetch', 'origin', mainRef);
+    const versioned = versionCommit(worktree, entry, target ?? 'origin/main');
     if (target) assert.equal(target, versioned, `${entry.tag} differs from the rebuilt versioned source`);
     run(process.execPath, [join(cwd, 'scripts', 'publish-release.mjs')], { cwd: worktree, inherit: true });
     const artifact = join(scratch, 'artifacts', entry.tag);
@@ -141,7 +148,7 @@ async function release(cwd, scratch, entry) {
     await githubRelease('', {
       method: 'POST',
       body: JSON.stringify({
-        tag_name: entry.tag, name: entry.tag, target_commitish: versioned, draft: false, prerelease: false,
+        tag_name: entry.tag, name: entry.tag, draft: false, prerelease: false,
         body: `${subject}\n\n[Source commit](https://github.com/${process.env.GITHUB_REPOSITORY}/commit/${entry.source})`,
       }),
     });
@@ -159,7 +166,7 @@ async function main() {
   assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REF === 'refs/heads/main' &&
     process.env.GITHUB_REPOSITORY && process.env.GITHUB_API_URL && process.env.GH_TOKEN && process.env.npm_execpath,
   'Automatic publishing runs in GitHub Actions on main');
-  git(cwd, 'fetch', '--tags', 'origin', 'refs/heads/main:refs/remotes/origin/main');
+  git(cwd, 'fetch', '--tags', 'origin', mainRef);
   const scratch = resolve(cwd, '.tmp', 'automatic-releases');
   mkdirSync(scratch, { recursive: true });
   for (const entry of releasePlan(cwd, 'origin/main')) await release(cwd, scratch, entry);
