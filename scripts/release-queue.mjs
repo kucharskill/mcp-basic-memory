@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import https from 'node:https';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -71,18 +72,52 @@ function tagTarget(cwd, entry) {
   return target;
 }
 
-async function githubRelease(path, init = {}) {
+async function githubRelease(path, body) {
   const { GITHUB_API_URL, GITHUB_REPOSITORY, GH_TOKEN } = process.env;
-  const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${GH_TOKEN}`, Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json',
-    },
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases${path}`;
+  // A package can take minutes to appear in npm. Open a new connection when
+  // continuing with GitHub so a closed idle connection cannot break the POST.
+  const response = await new Promise((resolve, reject) => {
+    const request = https.request(url, {
+      agent: false,
+      method: body === undefined ? 'GET' : 'POST',
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        Authorization: `Bearer ${GH_TOKEN}`, Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'mcp-basic-memory-release',
+        'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload),
+      },
+    }, message => {
+      let content = '';
+      message.setEncoding('utf8').on('data', chunk => { content += chunk; });
+      message.once('error', reject);
+      message.once('end', () => resolve({ status: message.statusCode, content }));
+    });
+    request.once('error', reject);
+    request.end(payload);
   });
-  if (!init.method && response.status === 404) return null;
-  if (!response.ok) throw new Error(`GitHub Releases API returned ${response.status}: ${(await response.json()).message}`);
-  return response.json();
+  if (body === undefined && response.status === 404) return null;
+  const result = JSON.parse(response.content);
+  if (response.status !== 200 && response.status !== 201) {
+    throw new Error(`GitHub Releases API returned ${response.status}: ${result.message}`);
+  }
+  return result;
+}
+
+async function createGitHubRelease(cwd, entry) {
+  const subject = git(cwd, 'show', '-s', '--format=%s', entry.source);
+  const body = {
+    tag_name: entry.tag, name: entry.tag, draft: false, prerelease: false,
+    body: `${subject}\n\n[Source commit](https://github.com/${process.env.GITHUB_REPOSITORY}/commit/${entry.source})`,
+  };
+  try {
+    await githubRelease('', body);
+  } catch (error) {
+    const existing = await githubRelease(`/tags/${entry.tag}`);
+    if (!existing || existing.draft || existing.prerelease) throw error;
+    console.log(`${entry.tag} release already created`);
+  }
 }
 
 function prepare(cwd, entry) {
@@ -144,14 +179,7 @@ async function release(cwd, scratch, entry) {
       git(cwd, 'tag', entry.tag, versioned);
       git(cwd, 'push', 'origin', `refs/tags/${entry.tag}`);
     }
-    const subject = git(cwd, 'show', '-s', '--format=%s', entry.source);
-    await githubRelease('', {
-      method: 'POST',
-      body: JSON.stringify({
-        tag_name: entry.tag, name: entry.tag, draft: false, prerelease: false,
-        body: `${subject}\n\n[Source commit](https://github.com/${process.env.GITHUB_REPOSITORY}/commit/${entry.source})`,
-      }),
-    });
+    await createGitHubRelease(cwd, entry);
   } finally {
     git(cwd, 'worktree', 'remove', '--force', worktree);
   }
