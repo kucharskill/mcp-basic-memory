@@ -1,46 +1,43 @@
 name: Release
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: npm-main-releases
+  queue: max
+
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24'
+          node-version: '24.22.0'
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
         with:
           python-version: '3.12'
-      - name: Verify version and tag
+      - name: Publish outstanding versions using OIDC
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: node -e 'const p = require("./package.json"); if (process.env.RELEASE_TAG !== "v" + p.version) process.exit(1)'
-      - run: npm ci --ignore-scripts
-      - run: npm run release:prepare
-      - name: Verify distribution
-        shell: bash
-        run: |
-          archive="$(pwd)/.tmp/releases/mcp-basic-memory-$(node -p 'require("./package.json").version').tgz"
-          npx -y --package "$archive" -- mcp-basic-memory --version
-          node scripts/smoke.mjs npx -y --package "$archive" -- mcp-basic-memory
+          GH_TOKEN: ${{ github.token }}
+        run: npm run release:automatic
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: npm-distribution
           path: |
-            .tmp/releases/*.tgz
-            .tmp/releases/package-manifest.json
-      - name: Publish to npm using OIDC
-        env:
-          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
-        run: npm run release:publish
+            .tmp/automatic-releases/artifacts/*/*.tgz
+            .tmp/automatic-releases/artifacts/*/package-manifest.json
+          include-hidden-files: true
+          if-no-files-found: ignore
