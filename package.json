@@ -29,7 +29,7 @@
   "scripts": {
     "check": "node --check cli.js && node --check proxy.js && node --check fields.js && node --check startup-diagnostics.js && node --test test/*.test.js",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
-    "release:publish": "node scripts/publish-release.mjs"
+    "release:automatic": "node scripts/release-queue.mjs"
   },
   "publishConfig": {
     "access": "public"

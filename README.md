@@ -28,4 +28,4 @@ Basic Memory owns project paths, configuration, indexes, model selection and cre
 
 Basic Memory watches files while its process is running. Downloads, remote embedding providers and cloud access follow the user's Basic Memory settings. The proxy adds no hosted service or per-request fee.
 
-Run `npm run check` for automated checks or `npm run release:prepare` to verify and pack an npm archive. GitHub Releases publish through npm Trusted Publishing.
+Run `npm run check` for automated checks or `npm run release:prepare` to verify and pack an npm archive. GitHub Actions publishes releases through npm Trusted Publishing.
