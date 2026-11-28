@@ -70,14 +70,23 @@ try {
   send({ method: 'notifications/initialized' });
   const { tools } = await call('tools/list');
   assert.ok(tools.some(tool => tool.name === 'bm_project'));
+  assert.ok(tools.some(tool => tool.name === 'bm_fields'));
   const projects = await call('tools/call', { name: 'bm_project', arguments: { command: 'list', output_format: 'json' } });
   assert.ok(!projects.isError, JSON.stringify(projects));
   assert.match(JSON.stringify(projects), /fixture/);
   if (checkWrite) {
     const response = await call('tools/call', { name: 'bm_write', arguments: {
-      project: 'fixture', identifier: 'shutdown-test.md', content: '# Shutdown test\n\nSynthetic note.',
+      project: 'fixture', identifier: 'shutdown-test.md',
+      content: '---\ntags: [two words]\n---\n# Shutdown test\n\nSynthetic note.',
     } });
     assert.ok(!response.isError, JSON.stringify(response));
+    const inventory = await call('tools/call', { name: 'bm_fields', arguments: {
+      project: 'fixture', fields: ['tags'], output_format: 'json',
+    } });
+    assert.ok(!inventory.isError, JSON.stringify(inventory));
+    assert.deepEqual(inventory.structuredContent.result.fields, [
+      { name: 'tags', distinct: 1, values: [{ value: 'two words', count: 1 }] },
+    ]);
   }
   console.log(JSON.stringify({ server: init.serverInfo.name, tools: tools.length, fixtureProject: true }));
 } catch (error) {

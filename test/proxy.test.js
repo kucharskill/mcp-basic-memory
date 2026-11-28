@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
@@ -19,6 +21,19 @@ lines.on('line', line => {
     return;
   }
   if (request.method === 'crash') process.exit(7);
+  if (request.method === 'tools/list') {
+    send({ id: request.id, result: { tools: [{ name: 'bm_project' }, { name: 'bm_find' }], extra: 'retained' } });
+    return;
+  }
+  if (request.method === 'tools/call') {
+    const { name } = request.params;
+    const payload = name === 'bm_project' ? [{ name: 'fixture', path: process.argv[2], external_id: 'project-1', source: 'local' }] :
+      name === 'bm_find' ? { nodes: [{ type: 'file', file_path: 'sample.md' }] } : null;
+    if (payload) {
+      send({ id: request.id, result: { structuredContent: { result: payload } } });
+      return;
+    }
+  }
   if (request.method === 'sampling') {
     send({ id: 'server', method: 'sampling/createMessage', params: { sample: true } });
   }
@@ -43,11 +58,10 @@ async function until(condition) {
   }
 }
 
-function setup(t, mode = '') {
+function setup(t, mode = '', root = '') {
   const input = new PassThrough();
   const output = new PassThrough();
-  const proxy = new StdioProxy({ command: process.execPath, args: ['--input-type=module', '-e', fixture, mode],
-    discoveryMs: 70, idleMs: 250, shutdownMs: 700 });
+  const proxy = new StdioProxy({ command: process.execPath, args: ['--input-type=module', '-e', fixture, mode, root], shutdownMs: 700 });
   const messages = [];
   createInterface({ input: output }).on('line', line => messages.push(JSON.parse(line)));
   proxy.connect(input, output);
@@ -65,22 +79,19 @@ function setup(t, mode = '') {
   return { proxy, input, messages, send, call, initialize };
 }
 
-test('idle shutdown waits for cleanup and restarts using the original handshake', async t => {
+test('the standalone launcher forwards real operations for the current session', async t => {
   const s = setup(t);
   await s.initialize();
-  const first = await s.call(2, 'tools/list');
   const child = s.proxy.child;
-  await until(() => !s.proxy.child);
-  assert.equal(child.exitCode, 0);
+  await sleep(300);
   const params = { name: 'sample', arguments: { text: 'zażółć' } };
-  const restarted = await s.call('new-call', 'tools/call', params);
-  assert.equal(restarted.result.initialized, true);
-  assert.notEqual(restarted.result.pid, first.result.pid);
-  assert.deepEqual(restarted.result.params, params);
-  assert.equal(s.messages.length, 3);
+  const reply = await s.call(2, 'tools/call', params);
+  assert.equal(reply.result.initialized, true);
+  assert.equal(reply.result.pid, child.pid);
+  assert.deepEqual(reply.result.params, params);
 });
 
-test('outstanding client and server requests prevent idle shutdown', async t => {
+test('client and server requests can overlap on the standalone transport', async t => {
   const s = setup(t);
   await s.initialize();
   const slow = s.call(2, 'slow');
@@ -93,15 +104,30 @@ test('outstanding client and server requests prevent idle shutdown', async t => 
   s.send({ id: 'server', result: { answer: true } });
   await until(() => s.messages.some(m => m.method === 'notifications/fixture'));
   assert.deepEqual(s.messages.find(m => m.method === 'notifications/fixture').params, { answer: true });
-  await until(() => !s.proxy.child);
 });
 
-test('upstream crash resolves outstanding calls and allows the next request to restart it', async t => {
+test('upstream crash ends the wrapper session', async t => {
   const s = setup(t);
   await s.initialize();
-  const error = await s.call(2, 'crash');
-  assert.equal(error.error.code, -32603);
-  assert.ok((await s.call(3, 'tools/list')).result.initialized);
+  s.send({ id: 2, method: 'crash' });
+  assert.equal(await s.proxy.done, 7);
+  assert.equal(s.proxy.child, null);
+});
+
+test('tools/list exposes bm_fields and tools/call returns its inventory without leaking internal replies', async t => {
+  await mkdir('.tmp', { recursive: true });
+  const root = await mkdtemp(resolve('.tmp', 'fields-rpc-'));
+  await writeFile(join(root, 'sample.md'), '---\ntags: [prawo karne]\n---\n');
+  const s = setup(t, '', root);
+  await s.initialize();
+  const catalog = (await s.call(2, 'tools/list')).result;
+  assert.equal(catalog.extra, 'retained');
+  assert.deepEqual(catalog.tools.map(tool => tool.name), ['bm_project', 'bm_find', 'bm_fields']);
+  const response = await s.call(3, 'tools/call', { name: 'bm_fields', arguments: { project: 'fixture', output_format: 'json' } });
+  assert.deepEqual(response.result.structuredContent.result.fields, [
+    { name: 'tags', distinct: 1, values: [{ value: 'prawo karne', count: 1 }] },
+  ]);
+  assert.deepEqual(s.messages.map(m => m.id), [1, 2, 3]);
 });
 
 test('disconnect terminates an upstream that hangs after stdin closes', async t => {

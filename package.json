@@ -1,7 +1,7 @@
 {
   "name": "mcp-basic-memory",
   "version": "0.1.5",
-  "description": "On-demand stdio proxy for Basic Memory with idle shutdown.",
+  "description": "Basic Memory stdio launcher with frontmatter field discovery.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -18,7 +18,8 @@
   "files": [
     "cli.js",
     "proxy.js",
-    "discovery-cache.js",
+    "fields.js",
+    "startup-diagnostics.js",
     "README.md",
     "LICENSE"
   ],
@@ -26,11 +27,14 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "node --check cli.js && node --check proxy.js && node --check discovery-cache.js && node --test test/*.test.js",
+    "check": "node --check cli.js && node --check proxy.js && node --check fields.js && node --check startup-diagnostics.js && node --test test/*.test.js",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:publish": "node scripts/publish-release.mjs"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }
