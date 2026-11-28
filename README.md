@@ -18,14 +18,6 @@ startup_timeout_sec = 180
 
 To limit the impact of duplicate and orphaned MCP processes reported in Codex and Claude Code, we recommend running this and other local stdio MCP servers through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
 
-Use `bm_fields(project="main", path="/", output_format="json")` to inventory YAML fields and observed values across indexed Markdown files in a local project. Basic Memory supplies the file list. The launcher reads current frontmatter from those files, counts each value once per file, and groups issues by reason with up to two example paths. Pass `issue_code` for every path with a specific issue. Use `fields`, `value_limit`, and `value_page` to narrow or page through the values. Changes on disk may appear before Basic Memory refreshes its search index.
+Use `bm_fields(project="main", path="/", output_format="json")` to inventory YAML frontmatter fields and values across indexed Markdown files in a local project. Each value is counted once per file. Use `fields` to select fields and `value_limit` and `value_page` to page through values. The tool groups issues by reason and shows up to two example paths per issue. Pass `issue_code` to list all paths for a particular issue. Recent edits can appear in the inventory before the search index refreshes.
 
-To compare the environments supplied by the MCP client, create an empty `capture-env` file in the `basic-memory/discovery` temporary directory. Each new proxy appends one JSON record with its PID, start time and original environment to `env-startup.jsonl`. This file can contain credentials. Keep it local and remove the marker to end capture.
-
-At shutdown, the proxy closes upstream stdin and gives Basic Memory up to one minute to finish cleanup. If the launcher remains running, the proxy terminates its process tree. The same shutdown applies when the client disconnects.
-
-Basic Memory owns project paths, configuration, indexes, model selection and credentials. Existing `BASIC_MEMORY_*` settings are inherited. The proxy supplies a default `FASTEMBED_CACHE_PATH` only when that variable is unset. Basic Memory's explicit `semantic_embedding_cache_dir` takes precedence. The fallback directory is `basic-memory/fastembed` under the platform's user cache (`%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, and `$XDG_CACHE_HOME` or `~/.cache` on Linux). `uv` manages its own environment cache.
-
-Basic Memory watches files while its process is running. Downloads, remote embedding providers and cloud access follow the user's Basic Memory settings. The proxy adds no hosted service or per-request fee.
-
-Run `npm run check` for automated checks or `npm run release:prepare` to verify and pack an npm archive. GitHub Actions publishes releases through npm Trusted Publishing.
+The launcher uses your existing Basic Memory projects, settings, and credentials. To choose where embedding models are downloaded, set `semantic_embedding_cache_dir` in Basic Memory or set `FASTEMBED_CACHE_PATH`. The Basic Memory setting takes precedence when both are set. Downloads, remote embedding providers, and cloud access follow your Basic Memory settings.
