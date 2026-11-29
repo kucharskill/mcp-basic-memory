@@ -21,13 +21,17 @@ function deduplicateSearchPage(result) {
   for (const row of page.results) {
     if (!results.some(previous => isDeepStrictEqual(previous, row))) results.push(row);
   }
-  if (results.length === page.results.length) return;
+  const removed = page.results.length - results.length;
+  if (removed === 0) return;
   const block = result.content[0];
   let mirror;
   try { mirror = JSON.parse(block.text); }
   catch { return; }
   if (!isDeepStrictEqual(mirror, page)) return;
   const filteredPage = { ...page, results };
+  if (!Object.hasOwn(filteredPage, 'comment')) {
+    filteredPage.comment = `Removed ${removed} duplicate ${removed === 1 ? 'entry' : 'entries'} from this page. The total and pagination are unchanged.`;
+  }
   return {
     ...result,
     structuredContent: { ...result.structuredContent, result: filteredPage },

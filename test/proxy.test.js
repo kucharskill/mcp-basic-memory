@@ -108,7 +108,8 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
     content: [{ type: 'text', text: JSON.stringify(page), annotations: { priority: 1 } }],
     _meta: { retained: true },
   };
-  const filtered = { ...page, results: [hit, differentScore] };
+  const filtered = { ...page, results: [hit, differentScore],
+    comment: 'Removed 1 duplicate entry from this page. The total and pagination are unchanged.' };
   for (const [index, name] of ['bm_search', 'bm_find'].entries()) {
     const response = await s.call(2 + index, 'tools/call', {
       name, arguments: { output_format: 'json', fixtureResult: result },
@@ -131,6 +132,24 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
   for (const [index, [name, output_format, fixtureResult]] of cases.entries()) {
     const response = await s.call(4 + index, 'tools/call', { name, arguments: { output_format, fixtureResult } });
     assert.deepEqual(response.result, fixtureResult);
+  }
+
+  const upstreamComment = { ...page, comment: 'Original comment' };
+  const noDuplicates = { ...page, results: [hit, differentScore] };
+  for (const [index, [original, expected]] of [
+    [upstreamComment, { ...upstreamComment, results: filtered.results }],
+    [noDuplicates, noDuplicates],
+  ].entries()) {
+    const fixtureResult = {
+      ...result,
+      structuredContent: { ...result.structuredContent, result: original },
+      content: [{ ...result.content[0], text: JSON.stringify(original) }],
+    };
+    const response = await s.call(8 + index, 'tools/call', {
+      name: 'bm_search', arguments: { output_format: 'json', fixtureResult },
+    });
+    assert.deepEqual(response.result.structuredContent.result, expected);
+    assert.deepEqual(JSON.parse(response.result.content[0].text), expected);
   }
 });
 
