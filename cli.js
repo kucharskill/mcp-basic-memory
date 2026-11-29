@@ -25,7 +25,10 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
     env.FASTEMBED_CACHE_PATH = join(cache, 'basic-memory', 'fastembed');
   }
 
-  const proxy = new StdioProxy({ command: 'uvx', args: ['basic-memory@latest', 'mcp'], env });
+  const basicMemory = 'basic-memory@latest';
+  const proxy = new StdioProxy({
+    command: 'uvx', args: [basicMemory, 'mcp'], nativeArgs: ['--', basicMemory], env,
+  });
   const done = proxy.connect(process.stdin, process.stdout);
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => { process.stdin.destroy(); void proxy.close(); });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
@@ -54,6 +54,19 @@ lines.on('close', () => {
 });
 `;
 
+const nativeFixture = String.raw`
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(1);
+if (args[0] === 'wait') {
+  writeFileSync(args[1], String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  console.log(JSON.stringify({ args, cwd: process.cwd(), environment: process.env.BM_NATIVE_FIXTURE }));
+  console.error('fixture stderr');
+  if (args[0] === 'fail') process.exitCode = 12;
+}
+`;
+
 async function until(condition) {
   const expires = Date.now() + 6000;
   while (!condition()) {
@@ -62,10 +75,12 @@ async function until(condition) {
   }
 }
 
-function setup(t, mode = '', root = '') {
+function setup(t, mode = '', root = '', options = {}) {
   const input = new PassThrough();
   const output = new PassThrough();
-  const proxy = new StdioProxy({ command: process.execPath, args: ['--input-type=module', '-e', fixture, mode, root], shutdownMs: 700 });
+  const proxy = new StdioProxy({
+    command: process.execPath, args: ['--input-type=module', '-e', fixture, mode, root], shutdownMs: 700, ...options,
+  });
   const messages = [];
   createInterface({ input: output }).on('line', line => messages.push(JSON.parse(line)));
   proxy.connect(input, output);
@@ -95,7 +110,7 @@ test('the standalone launcher forwards real operations for the current session',
   assert.deepEqual(reply.result.params, params);
 });
 
-test('removes only identical hits on a recognized Basic Memory page', async t => {
+test('warns about identical hits while preserving the entire Basic Memory page', async t => {
   const s = setup(t, 'search-pages');
   await s.initialize();
   const hit = { external_id: 'note-1', file_path: 'sample.md', score: 3 };
@@ -108,8 +123,10 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
     content: [{ type: 'text', text: JSON.stringify(page), annotations: { priority: 1 } }],
     _meta: { retained: true },
   };
-  const filtered = { ...page, results: [hit, differentScore],
-    comment: 'Removed 1 duplicate entry from this page. The total and pagination are unchanged.' };
+  const warning = 'Basic Memory returned 1 duplicate entry on this page. ' +
+    'For the affected local project, use bm_native_cli to run doctor --project <project>. ' +
+    'If it reports duplicate index rows, run reindex --search --full --project <project> through bm_native_cli.';
+  const annotated = { ...page, warning };
   for (const [index, name] of ['bm_search', 'bm_find'].entries()) {
     const response = await s.call(2 + index, 'tools/call', {
       name, arguments: { output_format: 'json', fixtureResult: result },
@@ -117,8 +134,8 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
     assert.equal(response.extra, 'envelope');
     assert.deepEqual(response.result, {
       ...result,
-      structuredContent: { ...result.structuredContent, result: filtered },
-      content: [{ ...result.content[0], text: JSON.stringify(filtered) }],
+      structuredContent: { ...result.structuredContent, result: annotated },
+      content: [{ ...result.content[0], text: JSON.stringify(annotated) }],
     });
   }
 
@@ -134,10 +151,12 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
     assert.deepEqual(response.result, fixtureResult);
   }
 
+  const upstreamWarning = { ...page, warning: 'Original warning' };
   const upstreamComment = { ...page, comment: 'Original comment' };
   const noDuplicates = { ...page, results: [hit, differentScore] };
   for (const [index, [original, expected]] of [
-    [upstreamComment, { ...upstreamComment, results: filtered.results }],
+    [upstreamWarning, upstreamWarning],
+    [upstreamComment, { ...upstreamComment, warning }],
     [noDuplicates, noDuplicates],
   ].entries()) {
     const fixtureResult = {
@@ -150,6 +169,61 @@ test('removes only identical hits on a recognized Basic Memory page', async t =>
     });
     assert.deepEqual(response.result.structuredContent.result, expected);
     assert.deepEqual(JSON.parse(response.result.content[0].text), expected);
+  }
+});
+
+test('native CLI passes argv and cwd and reports help, output, and errors', async t => {
+  await mkdir('.tmp', { recursive: true });
+  const cwd = await mkdtemp(resolve('.tmp', 'native cli-'));
+  const s = setup(t, '', '', {
+    nativeArgs: ['--input-type=module', '-e', nativeFixture, '--'],
+    env: { ...process.env, BM_NATIVE_FIXTURE: 'inherited' },
+  });
+  await s.initialize();
+  const discovery = (await s.call(2, 'tools/list')).result;
+  const tool = discovery.tools.find(entry => entry.name === 'bm_native_cli');
+  assert.equal(tool.annotations.destructiveHint, true);
+  const method = 'tools/call';
+  const call = (id, args) => s.call(id, method, { name: tool.name, arguments: args });
+  const empty = (await call(3)).result;
+  assert.deepEqual(JSON.parse(empty.structuredContent.stdout).args, ['--help']);
+  const args = ['fail', '--project', 'Project with spaces', '&', 'x|y', ''];
+  const failure = (await call(4, { args, cwd })).result;
+  assert.equal(failure.isError, true);
+  assert.equal(failure.structuredContent.exit_code, 12);
+  assert.equal(failure.structuredContent.stderr.trim(), 'fixture stderr');
+  assert.deepEqual(JSON.parse(failure.structuredContent.stdout), { args, cwd, environment: 'inherited' });
+  assert.deepEqual(JSON.parse(failure.content[0].text), failure.structuredContent);
+  const invalid = (await call(5, { args: 'doctor' })).result;
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /array of strings/);
+});
+
+test('cancelling or disconnecting stops a running native CLI command', async t => {
+  await mkdir('.tmp', { recursive: true });
+  const cwd = await mkdtemp(resolve('.tmp', 'native-cancel-'));
+  const s = setup(t, '', '', { nativeArgs: ['--input-type=module', '-e', nativeFixture, '--'] });
+  await s.initialize();
+  for (const id of [2, 3]) {
+    const pidFile = join(cwd, `${id}.pid`);
+    s.send({ id, method: 'tools/call', params: { name: 'bm_native_cli', arguments: { args: ['wait', pidFile] } } });
+    const deadline = Date.now() + 6000;
+    while (!(await stat(pidFile).catch(() => null))?.size) {
+      assert.ok(Date.now() < deadline, 'Native CLI fixture did not start');
+      await sleep(10);
+    }
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    if (id === 2) s.send({ method: 'notifications/cancelled', params: { requestId: id } });
+    else s.input.end();
+    await until(() => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+        return true;
+      }
+    });
+    assert.equal(s.messages.some(message => message.id === id), false);
   }
 });
 
