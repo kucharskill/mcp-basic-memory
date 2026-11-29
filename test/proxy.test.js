@@ -22,11 +22,22 @@ lines.on('line', line => {
   }
   if (request.method === 'crash') process.exit(7);
   if (request.method === 'tools/list') {
+    if (process.argv[1] === 'upstream-status') {
+      const result = request.params.cursor
+        ? { tools: [{ name: 'bm_status', description: 'Native Basic Memory status' }] }
+        : { tools: [{ name: 'bm_project' }], nextCursor: 'status-page' };
+      send({ id: request.id, result });
+      return;
+    }
     send({ id: request.id, result: { tools: [{ name: 'bm_project' }, { name: 'bm_find' }], extra: 'retained' } });
     return;
   }
   if (request.method === 'tools/call') {
     const { name } = request.params;
+    if (process.argv[1] === 'upstream-status' && name === 'bm_status') {
+      send({ id: request.id, result: { structuredContent: { upstream: true } } });
+      return;
+    }
     if (process.argv[1] === 'search-pages') {
       send({ id: request.id, result: request.params.arguments.fixtureResult, extra: 'envelope' });
       return;
@@ -55,11 +66,23 @@ lines.on('close', () => {
 `;
 
 const nativeFixture = String.raw`
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(1);
 if (args[0] === 'wait') {
   writeFileSync(args[1], String(process.pid));
   setInterval(() => {}, 1000);
+} else if (args[0] === 'status' && process.env.BM_STATUS_FIXTURE) {
+  appendFileSync(process.env.BM_STATUS_CALLS, args.join(' ') + '\n');
+  if (args.includes('--project=failed')) {
+    console.error('Status unavailable');
+    process.exitCode = 1;
+  } else if (args.includes('--project=unknown-schema')) {
+    console.log('{"readiness":{"stages":[]}}');
+  } else {
+    const status = JSON.parse(process.env.BM_STATUS_FIXTURE);
+    if (args.includes('--project=files')) status.readiness.stages[0].phase = 'pending';
+    console.log(JSON.stringify(status));
+  }
 } else {
   console.log(JSON.stringify({ args, cwd: process.cwd(), environment: process.env.BM_NATIVE_FIXTURE }));
   console.error('fixture stderr');
@@ -126,7 +149,7 @@ test('warns about identical hits while preserving the entire Basic Memory page',
   const warning = 'Basic Memory returned 1 duplicate entry on this page. ' +
     'For the affected local project, use bm_native_cli to run doctor --project <project>. ' +
     'If it reports duplicate index rows, run reindex --search --full --project <project> through bm_native_cli.';
-  const annotated = { ...page, warning };
+  const annotated = { warning, ...page };
   for (const [index, name] of ['bm_search', 'bm_find'].entries()) {
     const response = await s.call(2 + index, 'tools/call', {
       name, arguments: { output_format: 'json', fixtureResult: result },
@@ -197,6 +220,77 @@ test('native CLI passes argv and cwd and reports help, output, and errors', asyn
   const invalid = (await call(5, { args: 'doctor' })).result;
   assert.equal(invalid.isError, true);
   assert.match(invalid.content[0].text, /array of strings/);
+});
+
+test('index status warns only for relevant pending stages while the backend is fresh', async t => {
+  await mkdir('.tmp', { recursive: true });
+  const cwd = await mkdtemp(resolve('.tmp', 'index-status-'));
+  const calls = join(cwd, 'status-calls');
+  const readiness = {
+    phase: 'pending',
+    stages: [
+      { name: 'files', phase: 'idle' },
+      { name: 'relations', phase: 'idle' },
+      { name: 'embeddings', phase: 'pending' },
+    ],
+  };
+  const s = setup(t, 'search-pages', '', {
+    nativeArgs: ['--input-type=module', '-e', nativeFixture, '--'],
+    env: { ...process.env, BM_STATUS_CALLS: calls, BM_STATUS_FIXTURE: JSON.stringify({ readiness }) },
+  });
+  await s.initialize();
+  const catalog = (await s.call(2, 'tools/list')).result;
+  assert.ok(catalog.tools.some(tool => tool.name === 'bm_status' && tool.annotations.readOnlyHint));
+  const page = { results: [{ external_id: 'note-1' }], current_page: 1, page_size: 10, total: 1, has_more: false };
+  const fixtureResult = {
+    structuredContent: { result: page },
+    content: [{ type: 'text', text: JSON.stringify(page) }],
+  };
+  const search = async (id, scope) => (await s.call(id, 'tools/call', {
+    name: 'bm_search', arguments: { output_format: 'json', fixtureResult, ...scope },
+  })).result;
+  const warned = await search(3, { project: 'fixture', mode: 'hybrid' });
+  const annotated = warned.structuredContent.result;
+  assert.match(annotated.warning, /incomplete.*bm_status/);
+  assert.equal(Object.keys(annotated)[0], 'warning');
+  assert.deepEqual(JSON.parse(warned.content[0].text), annotated);
+  assert.deepEqual(annotated.results, page.results);
+  assert.deepEqual(await search(4, { project: 'fixture', mode: 'text' }), fixtureResult);
+  assert.deepEqual(await search(5, { project: 'failed' }), fixtureResult);
+  assert.deepEqual(await search(6, { all_projects: true }), fixtureResult);
+  const pendingFiles = await search(7, { project: 'files', mode: 'text' });
+  assert.match(pendingFiles.structuredContent.result.warning, /incomplete.*bm_status/);
+  assert.deepEqual(await search(8, { project: 'unknown-schema' }), fixtureResult);
+  s.proxy.backendStartedAt -= 10 * 60_000;
+  assert.deepEqual(await search(9, { project: 'fixture', mode: 'hybrid' }), fixtureResult);
+  const status = await s.call(10, 'tools/call', { name: 'bm_status', arguments: { project: 'fixture' } });
+  assert.deepEqual(status.result.structuredContent, { readiness });
+  for (const [index, project] of ['failed', 'unknown-schema'].entries()) {
+    const unavailable = await s.call(11 + index, 'tools/call', { name: 'bm_status', arguments: { project } });
+    assert.equal(unavailable.result.isError, true);
+    assert.match(unavailable.result.content[0].text, /Could not retrieve bm_status.*bm_native_cli/);
+  }
+  assert.deepEqual((await readFile(calls, 'utf8')).trim().split(/\r?\n/), [
+    'status --json --project=fixture',
+    'status --json --project=fixture',
+    'status --json --project=failed',
+    'status --json --project=files',
+    'status --json --project=unknown-schema',
+    'status --json --project=fixture',
+    'status --json --project=failed',
+    'status --json --project=unknown-schema',
+  ]);
+});
+
+test('passes through a native bm_status discovered on a later catalog page', async t => {
+  const s = setup(t, 'upstream-status', '', { nativeArgs: ['--input-type=module', '-e', nativeFixture, '--'] });
+  await s.initialize();
+  const first = (await s.call(2, 'tools/list')).result;
+  assert.ok(!first.tools.some(tool => tool.name === 'bm_status'));
+  const second = (await s.call(3, 'tools/list', { cursor: first.nextCursor })).result;
+  assert.deepEqual(second.tools, [{ name: 'bm_status', description: 'Native Basic Memory status' }]);
+  const status = await s.call(4, 'tools/call', { name: 'bm_status', arguments: { project: 'fixture' } });
+  assert.deepEqual(status.result.structuredContent, { upstream: true });
 });
 
 test('cancelling or disconnecting stops a running native CLI command', async t => {
