@@ -1,6 +1,6 @@
 {
   "name": "mcp-basic-memory",
-  "version": "0.1.5",
+  "version": "0.1.15",
   "description": "Basic Memory stdio launcher with frontmatter field discovery.",
   "type": "module",
   "license": "MIT",
