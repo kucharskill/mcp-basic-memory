@@ -16,7 +16,8 @@ args = ["-y", "--prefer-online", "mcp-basic-memory@latest"]
 startup_timeout_sec = 180
 ```
 
-To limit the impact of duplicate and orphaned MCP processes reported in Codex and Claude Code, we recommend running this and other local stdio MCP servers through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
+> [!TIP]
+> To limit the impact of duplicate and orphaned MCP processes in applications such as Codex, Claude Code, etc., we recommend running this server through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
 
 Use `bm_fields(project="main", path="/", output_format="json")` to inventory YAML frontmatter fields and values across indexed Markdown files in a local project. Each value is counted once per file. Use `fields` to select fields and `value_limit` and `value_page` to page through values. The tool groups issues by reason and shows up to two example paths per issue. Pass `issue_code` to list all paths for a particular issue. Recent edits can appear in the inventory before the search index refreshes.
 
