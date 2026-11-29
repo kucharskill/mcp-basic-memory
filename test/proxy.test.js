@@ -27,6 +27,10 @@ lines.on('line', line => {
   }
   if (request.method === 'tools/call') {
     const { name } = request.params;
+    if (process.argv[1] === 'search-pages') {
+      send({ id: request.id, result: request.params.arguments.fixtureResult, extra: 'envelope' });
+      return;
+    }
     const payload = name === 'bm_project' ? [{ name: 'fixture', path: process.argv[2], external_id: 'project-1', source: 'local' }] :
       name === 'bm_find' ? { nodes: [{ type: 'file', file_path: 'sample.md' }] } : null;
     if (payload) {
@@ -89,6 +93,45 @@ test('the standalone launcher forwards real operations for the current session',
   assert.equal(reply.result.initialized, true);
   assert.equal(reply.result.pid, child.pid);
   assert.deepEqual(reply.result.params, params);
+});
+
+test('removes only identical hits on a recognized Basic Memory page', async t => {
+  const s = setup(t, 'search-pages');
+  await s.initialize();
+  const hit = { external_id: 'note-1', file_path: 'sample.md', score: 3 };
+  const differentScore = { ...hit, score: 2 };
+  const page = { results: [hit, { score: 3, file_path: 'sample.md', external_id: 'note-1' }, differentScore],
+    current_page: 2, page_size: 3, total: 17, total_is_exact: true, has_more: true, extra: ['retained', 'retained'] };
+  const result = {
+    resultType: 'complete',
+    structuredContent: { result: page, extra: true },
+    content: [{ type: 'text', text: JSON.stringify(page), annotations: { priority: 1 } }],
+    _meta: { retained: true },
+  };
+  const filtered = { ...page, results: [hit, differentScore] };
+  for (const [index, name] of ['bm_search', 'bm_find'].entries()) {
+    const response = await s.call(2 + index, 'tools/call', {
+      name, arguments: { output_format: 'json', fixtureResult: result },
+    });
+    assert.equal(response.extra, 'envelope');
+    assert.deepEqual(response.result, {
+      ...result,
+      structuredContent: { ...result.structuredContent, result: filtered },
+      content: [{ ...result.content[0], text: JSON.stringify(filtered) }],
+    });
+  }
+
+  const changedFormat = { ...result, content: [{ type: 'text', text: 'Unrecognized representation' }] };
+  const cases = [
+    ['bm_search', 'json', changedFormat],
+    ['bm_search', 'text', result],
+    ['other_search', 'json', result],
+    ['bm_search', 'json', { ...result, isError: true }],
+  ];
+  for (const [index, [name, output_format, fixtureResult]] of cases.entries()) {
+    const response = await s.call(4 + index, 'tools/call', { name, arguments: { output_format, fixtureResult } });
+    assert.deepEqual(response.result, fixtureResult);
+  }
 });
 
 test('client and server requests can overlap on the standalone transport', async t => {

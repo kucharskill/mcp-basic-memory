@@ -1,12 +1,39 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
 import { fieldsTool, findFields } from './fields.js';
 
 const protocolKey = 'io.modelcontextprotocol/protocolVersion';
 const legacyVersions = new Set(['2024-10-07', '2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
 const encode = value => JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n';
 const report = message => process.stderr.write(`mcp-basic-memory: ${message}\n`);
+
+function deduplicateSearchPage(result) {
+  const page = result?.structuredContent?.result;
+  if (result?.isError || (result?.resultType !== undefined && result.resultType !== 'complete') ||
+    !Array.isArray(page?.results) || !Number.isInteger(page.current_page) || !Number.isInteger(page.page_size) ||
+    typeof page.has_more !== 'boolean' || page.results.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    return;
+  }
+  if (!Array.isArray(result.content) || result.content.length !== 1 || result.content[0]?.type !== 'text') return;
+  const results = [];
+  for (const row of page.results) {
+    if (!results.some(previous => isDeepStrictEqual(previous, row))) results.push(row);
+  }
+  if (results.length === page.results.length) return;
+  const block = result.content[0];
+  let mirror;
+  try { mirror = JSON.parse(block.text); }
+  catch { return; }
+  if (!isDeepStrictEqual(mirror, page)) return;
+  const filteredPage = { ...page, results };
+  return {
+    ...result,
+    structuredContent: { ...result.structuredContent, result: filteredPage },
+    content: [{ ...block, text: JSON.stringify(filteredPage) }],
+  };
+}
 
 function killTree(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
@@ -24,6 +51,7 @@ export class StdioProxy {
   constructor({ command, args = [], env = process.env, cwd, shutdownMs = 60_000 }) {
     Object.assign(this, { command, args, env, cwd, shutdownMs });
     this.listRequests = new Set();
+    this.searchRequests = new Set();
     this.fieldCalls = new Map();
     this.internalCalls = new Map();
     this.internalPrefix = `bm-fields-${randomUUID()}-`;
@@ -61,6 +89,7 @@ export class StdioProxy {
     }
     if (!this.child || this.shutdown) return;
     if (message.method === 'notifications/cancelled') {
+      this.searchRequests.delete(message.params?.requestId);
       const operation = this.fieldCalls.get(message.params?.requestId);
       if (operation) { operation.abort(); return; }
     }
@@ -69,6 +98,10 @@ export class StdioProxy {
       if (message.method === 'tools/call' && message.params?.name === fieldsTool.name) {
         void this.callFields(message);
         return;
+      }
+      if (message.method === 'tools/call' && message.params?.arguments?.output_format === 'json' &&
+        (message.params.name === 'bm_search' || message.params.name === 'bm_find')) {
+        this.searchRequests.add(message.id);
       }
     }
     this.child.stdin.write(line + '\n');
@@ -89,6 +122,13 @@ export class StdioProxy {
       if (Array.isArray(result?.tools) && (result.resultType === undefined || result.resultType === 'complete')) {
         const tools = result.tools.filter(tool => tool.name !== fieldsTool.name);
         this.output.write(encode({ id: message.id, result: { ...result, tools: [...tools, fieldsTool] } }));
+        return;
+      }
+    }
+    if (!message?.method && this.searchRequests.delete(message?.id)) {
+      const result = deduplicateSearchPage(message.result);
+      if (result) {
+        this.output.write(encode({ ...message, result }));
         return;
       }
     }
