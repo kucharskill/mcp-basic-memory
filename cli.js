@@ -31,7 +31,7 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
   const proxy = new StdioProxy({
     command: 'uvx', args: upstreamArgs, offlineArgs: ['--offline', ...upstreamArgs],
     nativeArgs: ['--', basicMemory], env,
-    onOfflineReady: () => scheduleRefresh(basicMemory, env),
+    onOfflineTool: () => scheduleRefresh(basicMemory, env),
   });
   const done = proxy.connect(process.stdin, process.stdout);
   for (const signal of ['SIGINT', 'SIGTERM']) {

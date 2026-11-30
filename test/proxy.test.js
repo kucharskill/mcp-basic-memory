@@ -150,7 +150,7 @@ const backendArgs = mode => ['--input-type=module', '-e', fixture, mode];
 
 test('a uv cache miss falls back to online and replays pending discovery', async t => {
   let refreshes = 0;
-  const s = setup(t, '', '', { offlineArgs: backendArgs('cache-miss'), onOfflineReady: () => { refreshes++; } });
+  const s = setup(t, '', '', { offlineArgs: backendArgs('cache-miss'), onOfflineTool: () => { refreshes++; } });
   const pending = s.call(1, 'server/discover');
   await until(() => s.proxy.child !== null);
   const offline = s.proxy.child;
@@ -158,22 +158,31 @@ test('a uv cache miss falls back to online and replays pending discovery', async
   assert.notEqual(s.proxy.child.pid, offline.pid);
   assert.equal(discovery.result.pid, s.proxy.child.pid);
   assert.ok(tools.result.tools.some(tool => tool.name === 'bm_fields'));
+  await s.call(3, 'tools/call', { name: 'sample', arguments: {} });
   assert.equal(refreshes, 0);
 });
 
-test('a healthy offline server schedules one refresh after its process exits', async t => {
+test('discovery alone does not schedule a refresh', async t => {
   let refreshes = 0;
-  const s = setup(t, '', '', { offlineArgs: backendArgs(''), onOfflineReady: () => {
-    assert.equal(s.proxy.child, null);
+  const s = setup(t, '', '', { offlineArgs: backendArgs(''), onOfflineTool: () => { refreshes++; } });
+  await s.initialize();
+  await s.call(2, 'tools/list');
+  s.input.end();
+  assert.equal(await s.proxy.done, 0);
+  assert.equal(refreshes, 0);
+});
+
+test('the first completed offline tool call schedules one refresh while the backend is alive', async t => {
+  let refreshes = 0;
+  const s = setup(t, '', '', { offlineArgs: backendArgs(''), onOfflineTool: () => {
+    assert.ok(s.proxy.child);
     refreshes++;
   } });
   await s.initialize();
-  const offline = s.proxy.child;
-  await s.call(2, 'tools/list');
   assert.equal(refreshes, 0);
-  assert.equal(s.proxy.child, offline);
-  s.input.end();
-  assert.equal(await s.proxy.done, 0);
+  const tool = { name: 'sample', arguments: {} };
+  await s.call(2, 'tools/call', tool);
+  await s.call(3, 'tools/call', tool);
   assert.equal(refreshes, 1);
 });
 

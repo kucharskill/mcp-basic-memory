@@ -11,8 +11,7 @@ const legacyVersions = new Set(['2024-10-07', '2024-11-05', '2025-03-26', '2025-
 const startupStatusWindowMs = 10 * 60_000;
 const startupStatusTimeoutMs = 5_000;
 const readinessPhases = new Set(['idle', 'pending', 'never_indexed']);
-const discoveryMethods = new Set(['initialize', 'server/discover', 'tools/list']);
-const startupMethods = new Set([...discoveryMethods, 'prompts/list', 'resources/list',
+const startupMethods = new Set(['initialize', 'server/discover', 'tools/list', 'prompts/list', 'resources/list',
   'resources/templates/list', 'ping', 'notifications/initialized', 'notifications/cancelled']);
 const encode = value => JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n';
 const report = message => process.stderr.write(`mcp-basic-memory: ${message}\n`);
@@ -106,8 +105,8 @@ export function killTree(child) {
 }
 
 export class StdioProxy {
-  constructor({ command, args = [], offlineArgs, onOfflineReady, nativeArgs, env = process.env, cwd, shutdownMs = 60_000 }) {
-    Object.assign(this, { command, args, offlineArgs, onOfflineReady, nativeArgs, env, cwd, shutdownMs });
+  constructor({ command, args = [], offlineArgs, onOfflineTool, nativeArgs, env = process.env, cwd, shutdownMs = 60_000 }) {
+    Object.assign(this, { command, args, offlineArgs, onOfflineTool, nativeArgs, env, cwd, shutdownMs });
     this.localTools = nativeArgs ? [fieldsTool, nativeTool, statusTool] : [fieldsTool];
     this.listRequests = new Map();
     this.upstreamStatus = false;
@@ -115,7 +114,7 @@ export class StdioProxy {
     this.localCalls = new Map();
     this.internalCalls = new Map();
     this.internalPrefix = `bm-fields-${randomUUID()}-`;
-    this.discoveryRequests = new Set();
+    this.refreshRequests = new Set();
     this.child = null;
   }
 
@@ -152,7 +151,6 @@ export class StdioProxy {
       this.offlineStartup = null;
       for (const operation of this.localCalls.values()) operation.abort(new Error('Basic Memory exited'));
       for (const search of this.searchRequests.values()) search.controller.abort();
-      if (code === 0 && this.offlineReady) this.onOfflineReady?.();
       this.finish(code ?? (signal ? 1 : 0));
       this.inputLines.close();
     });
@@ -184,21 +182,20 @@ export class StdioProxy {
       }
     }
     if (message.method === 'notifications/cancelled') {
+      this.refreshRequests.delete(message.params?.requestId);
       this.searchRequests.get(message.params?.requestId)?.controller.abort();
       this.searchRequests.delete(message.params?.requestId);
       const operation = this.localCalls.get(message.params?.requestId);
       if (operation) { operation.abort(); return; }
     }
     if (Object.hasOwn(message, 'id')) {
-      if (this.offline && !this.offlineReady && discoveryMethods.has(message.method)) {
-        this.discoveryRequests.add(message.id);
-      }
       if (message.method === 'tools/list') this.listRequests.set(message.id, message.params?.cursor == null);
       if (message.method === 'tools/call' && this.localTools.some(tool => tool.name === message.params?.name) &&
         !(this.upstreamStatus && message.params.name === statusTool.name)) {
         void this.callLocal(message);
         return;
       }
+      if (this.offline && message.method === 'tools/call') this.refreshRequests.add(message.id);
       if (message.method === 'tools/call' && message.params?.arguments?.output_format === 'json' &&
         (message.params.name === 'bm_search' || message.params.name === 'bm_find')) {
         const controller = new AbortController();
@@ -214,10 +211,7 @@ export class StdioProxy {
     let message;
     try { message = JSON.parse(line); }
     catch { report('discarded non-JSON upstream output'); return; }
-    if (message && !message.method && this.discoveryRequests.delete(message.id) && Object.hasOwn(message, 'result')) {
-      this.offlineReady = this.offline;
-      this.discoveryRequests.clear();
-    }
+    const usedOfflineTool = !message?.method && this.refreshRequests.delete(message?.id);
     if (!message?.method && typeof message?.id === 'string' && message.id.startsWith(this.internalPrefix)) {
       const call = this.internalCalls.get(message.id);
       if (message.error) call?.reject(new Error('Basic Memory rejected the request'));
@@ -242,16 +236,28 @@ export class StdioProxy {
     }
     const search = !message?.method && this.searchRequests.get(message?.id);
     if (search) {
-      void this.forwardSearchResult(line, message, search);
+      void this.forwardSearchResult(line, message, search, usedOfflineTool);
       return;
     }
     this.output.write(line + '\n');
+    if (usedOfflineTool) this.refreshAfterTool(message.result);
   }
 
-  async forwardSearchResult(line, message, search) {
+  refreshAfterTool(result) {
+    if (this.offline && result && !result.isError && !this.shutdown) {
+      this.offline = false;
+      this.refreshRequests.clear();
+      this.onOfflineTool?.();
+    }
+  }
+
+  async forwardSearchResult(line, message, search, usedOfflineTool) {
     try {
       const result = await addSearchWarnings(message.result, search.warning).catch(() => undefined);
-      if (!search.controller.signal.aborted) this.output.write(result ? encode({ ...message, result }) : line + '\n');
+      if (!search.controller.signal.aborted) {
+        this.output.write(result ? encode({ ...message, result }) : line + '\n');
+        if (usedOfflineTool) this.refreshAfterTool(message.result);
+      }
     } finally {
       search.controller.abort();
       this.searchRequests.delete(message.id);
@@ -303,7 +309,10 @@ export class StdioProxy {
       } else {
         result = await findFields(params.arguments, (name, args) => this.callBackend(name, args, meta, signal), signal);
       }
-      if (!operation.signal.aborted) this.output.write(encode({ id, result: { ...typed, ...result } }));
+      if (!operation.signal.aborted) {
+        this.output.write(encode({ id, result: { ...typed, ...result } }));
+        if (params.name === fieldsTool.name) this.refreshAfterTool(result);
+      }
     } catch (error) {
       if (!operation.signal.aborted) this.output.write(encode({
         id, result: { ...typed, isError: true, content: [{ type: 'text', text: error.message }] },
