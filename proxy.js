@@ -11,6 +11,9 @@ const legacyVersions = new Set(['2024-10-07', '2024-11-05', '2025-03-26', '2025-
 const startupStatusWindowMs = 10 * 60_000;
 const startupStatusTimeoutMs = 5_000;
 const readinessPhases = new Set(['idle', 'pending', 'never_indexed']);
+const discoveryMethods = new Set(['initialize', 'server/discover', 'tools/list']);
+const startupMethods = new Set([...discoveryMethods, 'prompts/list', 'resources/list',
+  'resources/templates/list', 'ping', 'notifications/initialized', 'notifications/cancelled']);
 const encode = value => JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n';
 const report = message => process.stderr.write(`mcp-basic-memory: ${message}\n`);
 const nativeTool = {
@@ -90,7 +93,7 @@ function nativeLauncher(command, env, baseDirectory) {
   throw new Error(`${command} was not found on PATH`);
 }
 
-function killTree(child) {
+export function killTree(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
@@ -103,8 +106,8 @@ function killTree(child) {
 }
 
 export class StdioProxy {
-  constructor({ command, args = [], nativeArgs, env = process.env, cwd, shutdownMs = 60_000 }) {
-    Object.assign(this, { command, args, nativeArgs, env, cwd, shutdownMs });
+  constructor({ command, args = [], offlineArgs, onOfflineReady, nativeArgs, env = process.env, cwd, shutdownMs = 60_000 }) {
+    Object.assign(this, { command, args, offlineArgs, onOfflineReady, nativeArgs, env, cwd, shutdownMs });
     this.localTools = nativeArgs ? [fieldsTool, nativeTool, statusTool] : [fieldsTool];
     this.listRequests = new Map();
     this.upstreamStatus = false;
@@ -112,30 +115,47 @@ export class StdioProxy {
     this.localCalls = new Map();
     this.internalCalls = new Map();
     this.internalPrefix = `bm-fields-${randomUUID()}-`;
+    this.discoveryRequests = new Set();
+    this.child = null;
   }
 
   connect(input, output) {
     this.output = output;
+    this.inputLines = createInterface({ input, crlfDelay: Infinity });
+    this.inputLines.on('line', line => this.receive(line));
+    this.inputLines.on('close', () => { void this.close(); });
+    this.done = new Promise(resolve => { this.finish = resolve; });
+    return this.done;
+  }
+
+  startBackend(offlineArgs) {
+    const offline = Boolean(offlineArgs);
+    this.offline = offline;
+    this.offlineStartup = offline ? [] : null;
     this.backendStartedAt = performance.now();
-    const child = this.child = spawn(this.command, this.args, {
+    const child = this.child = spawn(this.command, offlineArgs ?? this.args, {
       cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     });
     child.stdin.on('error', () => {});
     child.stderr.pipe(process.stderr, { end: false });
     child.on('error', error => report(error.message));
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    lines.on('line', line => this.receive(line));
-    lines.on('close', () => { void this.close(); });
     createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => this.fromUpstream(line));
-    this.done = new Promise(resolve => child.once('close', (code, signal) => {
+    child.once('close', (code, signal) => {
+      const startup = this.offlineStartup;
+      if (!this.shutdown && code && startup) {
+        this.startBackend();
+        for (const line of startup) this.child.stdin.write(line + '\n');
+        return;
+      }
       clearTimeout(this.shutdown);
       this.child = null;
+      this.offlineStartup = null;
       for (const operation of this.localCalls.values()) operation.abort(new Error('Basic Memory exited'));
       for (const search of this.searchRequests.values()) search.controller.abort();
-      lines.close();
-      resolve(code ?? (signal ? 1 : 0));
-    }));
-    return this.done;
+      if (code === 0 && this.offlineReady) this.onOfflineReady?.();
+      this.finish(code ?? (signal ? 1 : 0));
+      this.inputLines.close();
+    });
   }
 
   receive(line) {
@@ -146,7 +166,23 @@ export class StdioProxy {
       this.output.write(encode({ id: null, error: { code: -32600, message: 'Invalid request' } }));
       return;
     }
-    if (!this.child || this.shutdown) return;
+    if (this.shutdown) return;
+    const version = message.params?._meta?.[protocolKey] ??
+      (message.method === 'initialize' ? message.params?.protocolVersion : undefined);
+    if (typeof version === 'string') this.protocolVersion = version;
+    if (message.method === 'ping' && Object.hasOwn(message, 'id') &&
+      (!this.protocolVersion || legacyVersions.has(this.protocolVersion))) {
+      this.output.write(encode({ id: message.id, result: {} }));
+      return;
+    }
+    if (!this.child) this.startBackend(this.offlineArgs);
+    if (this.offlineStartup) {
+      if (startupMethods.has(message.method) && this.offlineStartup.length < 32) {
+        this.offlineStartup.push(line);
+      } else {
+        this.offlineStartup = null;
+      }
+    }
     if (message.method === 'notifications/cancelled') {
       this.searchRequests.get(message.params?.requestId)?.controller.abort();
       this.searchRequests.delete(message.params?.requestId);
@@ -154,6 +190,9 @@ export class StdioProxy {
       if (operation) { operation.abort(); return; }
     }
     if (Object.hasOwn(message, 'id')) {
+      if (this.offline && !this.offlineReady && discoveryMethods.has(message.method)) {
+        this.discoveryRequests.add(message.id);
+      }
       if (message.method === 'tools/list') this.listRequests.set(message.id, message.params?.cursor == null);
       if (message.method === 'tools/call' && this.localTools.some(tool => tool.name === message.params?.name) &&
         !(this.upstreamStatus && message.params.name === statusTool.name)) {
@@ -171,9 +210,14 @@ export class StdioProxy {
   }
 
   fromUpstream(line) {
+    this.offlineStartup = null;
     let message;
     try { message = JSON.parse(line); }
     catch { report('discarded non-JSON upstream output'); return; }
+    if (message && !message.method && this.discoveryRequests.delete(message.id) && Object.hasOwn(message, 'result')) {
+      this.offlineReady = this.offline;
+      this.discoveryRequests.clear();
+    }
     if (!message?.method && typeof message?.id === 'string' && message.id.startsWith(this.internalPrefix)) {
       const call = this.internalCalls.get(message.id);
       if (message.error) call?.reject(new Error('Basic Memory rejected the request'));
@@ -355,6 +399,10 @@ export class StdioProxy {
   }
 
   async close() {
+    if (!this.child) {
+      this.finish(0);
+      this.inputLines.close();
+    }
     if (this.child && !this.shutdown) {
       const child = this.child;
       this.shutdown = setTimeout(() => killTree(child), this.shutdownMs);

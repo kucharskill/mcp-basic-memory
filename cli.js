@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { StdioProxy } from './proxy.js';
 import { captureStartupEnvironment } from './startup-diagnostics.js';
 
@@ -26,8 +28,17 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
   }
 
   const basicMemory = 'basic-memory@latest';
+  const upstreamArgs = [basicMemory, 'mcp'];
   const proxy = new StdioProxy({
-    command: 'uvx', args: [basicMemory, 'mcp'], nativeArgs: ['--', basicMemory], env,
+    command: 'uvx', args: upstreamArgs, offlineArgs: ['--offline', ...upstreamArgs],
+    nativeArgs: ['--', basicMemory], env,
+    onOfflineReady() {
+      const child = spawn(process.execPath, [fileURLToPath(new URL('./refresh.js', import.meta.url)), basicMemory], {
+        env, detached: true, stdio: 'ignore', windowsHide: true,
+      });
+      child.on('error', () => {});
+      child.unref();
+    },
   });
   const done = proxy.connect(process.stdin, process.stdout);
   for (const signal of ['SIGINT', 'SIGTERM']) {

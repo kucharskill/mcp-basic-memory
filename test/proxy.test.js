@@ -9,6 +9,15 @@ import { StdioProxy } from '../proxy.js';
 
 const fixture = String.raw`
 import { createInterface } from 'node:readline';
+const cacheMiss = () => {
+  console.error('basic-memory was not found in the cache and network was disabled');
+  process.exitCode = 1;
+};
+if (process.argv[1] === 'cache-miss') {
+  await new Promise(done => setTimeout(done, 100));
+  cacheMiss();
+  process.exit();
+}
 const lines = createInterface({ input: process.stdin });
 const send = value => console.log(JSON.stringify({ jsonrpc: '2.0', ...value }));
 let initialized = false;
@@ -21,6 +30,10 @@ lines.on('line', line => {
     return;
   }
   if (request.method === 'crash') process.exit(7);
+  if (request.method === 'tools/call' && process.argv[1] === 'crash-after-tool') {
+    cacheMiss();
+    process.exit();
+  }
   if (request.method === 'tools/list') {
     if (process.argv[1] === 'upstream-status') {
       const result = request.params.cursor
@@ -131,6 +144,53 @@ test('the standalone launcher forwards real operations for the current session',
   assert.equal(reply.result.initialized, true);
   assert.equal(reply.result.pid, child.pid);
   assert.deepEqual(reply.result.params, params);
+});
+
+const backendArgs = mode => ['--input-type=module', '-e', fixture, mode];
+
+test('a uv cache miss falls back to online and replays pending discovery', async t => {
+  let refreshes = 0;
+  const s = setup(t, '', '', { offlineArgs: backendArgs('cache-miss'), onOfflineReady: () => { refreshes++; } });
+  const pending = s.call(1, 'server/discover');
+  await until(() => s.proxy.child !== null);
+  const offline = s.proxy.child;
+  const [discovery, tools] = await Promise.all([pending, s.call(2, 'tools/list')]);
+  assert.notEqual(s.proxy.child.pid, offline.pid);
+  assert.equal(discovery.result.pid, s.proxy.child.pid);
+  assert.ok(tools.result.tools.some(tool => tool.name === 'bm_fields'));
+  assert.equal(refreshes, 0);
+});
+
+test('a healthy offline server schedules one refresh after its process exits', async t => {
+  let refreshes = 0;
+  const s = setup(t, '', '', { offlineArgs: backendArgs(''), onOfflineReady: () => {
+    assert.equal(s.proxy.child, null);
+    refreshes++;
+  } });
+  await s.initialize();
+  const offline = s.proxy.child;
+  await s.call(2, 'tools/list');
+  assert.equal(refreshes, 0);
+  assert.equal(s.proxy.child, offline);
+  s.input.end();
+  assert.equal(await s.proxy.done, 0);
+  assert.equal(refreshes, 1);
+});
+
+test('legacy ping works without starting the backend', async t => {
+  const s = setup(t, '', '', { offlineArgs: backendArgs('cache-miss') });
+  assert.deepEqual((await s.call(1, 'ping')).result, {});
+  assert.equal(s.proxy.child, null);
+  s.input.end();
+  assert.equal(await s.proxy.done, 0);
+});
+
+test('a cache-like failure after forwarding an operation closes the session without retry', async t => {
+  const s = setup(t, '', '', { offlineArgs: backendArgs('crash-after-tool') });
+  s.send({ id: 1, method: 'tools/call', params: { name: 'write', arguments: {} } });
+  assert.equal(await s.proxy.done, 1);
+  assert.equal(s.proxy.child, null);
+  assert.deepEqual(s.messages, []);
 });
 
 test('warns about identical hits while preserving the entire Basic Memory page', async t => {

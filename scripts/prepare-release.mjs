@@ -28,7 +28,7 @@ for (let offset = 0; offset + 512 <= tar.length && tar[offset];) {
   offset += 512 + Math.ceil(size / 512) * 512;
 }
 assert.deepEqual(files.sort(), ['package/LICENSE', 'package/README.md', 'package/cli.js', 'package/package.json',
-  'package/proxy.js', 'package/fields.js', 'package/startup-diagnostics.js'].sort());
+  'package/proxy.js', 'package/refresh.js', 'package/fields.js', 'package/startup-diagnostics.js'].sort());
 const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64');
 assert.equal(integrity, report.integrity);
 const manifest = { name: metadata.name, version: metadata.version, archive: report.filename, integrity, files };
