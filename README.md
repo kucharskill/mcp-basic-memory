@@ -2,7 +2,7 @@
 
 Use [Basic Memory](https://github.com/basicmachines-co/basic-memory) from your MCP client without installing or updating it globally. Keep your existing projects and use the same connection to inspect frontmatter, check indexing, and run native Basic Memory commands.
 
-- **Quick starts and background updates.** `npx` checks for the latest adapter when it starts. The Basic Memory server starts from the uv cache when available and tries an online launch if offline discovery fails. When a server started offline shuts down, a background check prepares newer releases for a later start. The running server keeps its version. `bm_native_cli` and the adapter's fallback `bm_status` resolve Basic Memory on each call.
+- **Quick starts and background updates.** `npx` checks for the latest adapter when it starts. The Basic Memory server starts from the uv cache when available and tries an online launch if offline discovery fails. When a server started offline shuts down, a background check prepares newer releases for a later start. Instances using the same uv cache share a 24-hour limit on background checks. The running server keeps its version. `bm_native_cli` and the adapter's fallback `bm_status` resolve Basic Memory on each call.
 - **Application files in caches.** npm and uv keep the adapter, Basic Memory, and their dependencies in their own disposable caches. Basic Memory continues to use its existing project folders, indexes, configuration, and credentials. Downloaded embedding models use the system's user cache by default. To choose their location, set `semantic_embedding_cache_dir` in Basic Memory or `FASTEMBED_CACHE_PATH`. The Basic Memory setting takes precedence.
 
 ## Connect an MCP client
