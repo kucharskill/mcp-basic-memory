@@ -8,7 +8,6 @@ import { findFields } from '../fields.js';
 
 await mkdir('.tmp', { recursive: true });
 const temporary = () => mkdtemp(resolve('.tmp', 'fields-'));
-const legacy = callTool => ({ callTool, listTools: async () => ({ tools: [{ name: 'bm_project' }] }) });
 
 test('aggregates indexed files, keeping multi-word tags and compact issues', async () => {
   const root = await temporary();
@@ -38,10 +37,7 @@ test('aggregates indexed files, keeping multi-word tags and compact issues', asy
       has_more: args.page === 1,
     };
   };
-  const upstream = { callTool: call, listTools: async ({ cursor }) => cursor === 'next'
-    ? { tools: [{ name: 'bm_project_list' }] }
-    : { tools: [{ name: 'bm_project' }], nextCursor: 'next' } };
-  const response = await findFields({ project: 'fixture', path: 'notes', output_format: 'json' }, upstream, new AbortController().signal);
+  const response = await findFields({ project: 'fixture', path: 'notes', output_format: 'json' }, call, new AbortController().signal);
   const result = response.structuredContent.result;
   assert.equal(result.indexed_files, 6);
   assert.equal(result.read_files, 2);
@@ -57,11 +53,11 @@ test('aggregates indexed files, keeping multi-word tags and compact issues', asy
     { code: 'missing_frontmatter', count: 1, examples: ['notes/plain.md'] },
   ]);
   assert.deepEqual(calls.filter(x => x.name === 'bm_find').map(x => x.args.page), [1, 2]);
-  const text = await findFields({ project: 'fixture', path: 'notes', value_limit: 1, fields: ['act'] }, upstream, new AbortController().signal);
+  const text = await findFields({ project: 'fixture', path: 'notes', value_limit: 1, fields: ['act'] }, call, new AbortController().signal);
   assert.match(text.content[0].text, /act: "kk" \(1\) \(\+1 more\)/);
   assert.doesNotMatch(text.content[0].text, /prawo karne/);
   const detail = await findFields({ project: 'fixture', path: 'notes', fields: ['act'], value_limit: 1, value_page: 2,
-    issue_code: 'invalid_yaml', output_format: 'json' }, upstream, new AbortController().signal);
+    issue_code: 'invalid_yaml', output_format: 'json' }, call, new AbortController().signal);
   assert.equal(detail.structuredContent.result.fields[0].values[0].value, 'kpk');
   assert.deepEqual(detail.structuredContent.result.issues[1].paths, ['notes/broken.md', 'notes/duplicate.md']);
 });
@@ -73,21 +69,19 @@ test('continues beyond the upstream directory depth and keeps reads inside the l
   await writeFile(join(root, deep, 'deep.md'), '---\nstatus: deep\n---\n');
   const paths = [];
   const call = async (name, args) => {
-    if (name === 'bm_project') return args.page === 1
-      ? { projects: [{ name: 'other' }], has_more: true }
-      : { projects: [{ name: 'fixture', external_id: 'fixture-id', path: root, source: 'local' }] };
+    if (name === 'bm_project_list') return { projects: [{ name: 'fixture', external_id: 'fixture-id', path: root, source: 'local' }] };
     paths.push(args.path);
     return args.path === '/' ? { nodes: [{ type: 'directory', directory_path: '/' + deep }] } :
       { nodes: [{ type: 'file', file_path: deep + '/deep.md' }] };
   };
   const signal = new AbortController().signal;
-  const response = await findFields({ project: 'fixture-id', output_format: 'json' }, legacy(call), signal);
+  const response = await findFields({ project: 'fixture-id', output_format: 'json' }, call, signal);
   assert.deepEqual(paths, ['/', deep]);
   assert.equal(response.structuredContent.result.fields[0].values[0].value, 'deep');
-  await assert.rejects(findFields({ project: 'fixture', path: '../other' }, legacy(call), signal), /within the project/);
-  await assert.rejects(findFields({ project: 'fixture' }, legacy(async () => [
+  await assert.rejects(findFields({ project: 'fixture', path: '../other' }, call, signal), /within the project/);
+  await assert.rejects(findFields({ project: 'fixture' }, async () => ({ projects: [
     { name: 'fixture', external_id: 'fixture-id', path: root, source: 'cloud' },
-  ]), signal), /local project/);
+  ] }), signal), /local project/);
 });
 
 test('startup diagnostics retain original environment only when opted in', async () => {

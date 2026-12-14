@@ -38,11 +38,11 @@ lines.on('line', line => {
     if (process.argv[1] === 'upstream-status') {
       const result = request.params.cursor
         ? { tools: [{ name: 'bm_status', description: 'Native Basic Memory status' }] }
-        : { tools: [{ name: 'bm_project' }], nextCursor: 'status-page' };
+        : { tools: [{ name: 'bm_project_list' }], nextCursor: 'status-page' };
       send({ id: request.id, result });
       return;
     }
-    send({ id: request.id, result: { tools: [{ name: 'bm_project' }, { name: 'bm_find' }], extra: 'retained' } });
+    send({ id: request.id, result: { tools: [{ name: 'bm_project_list' }, { name: 'bm_find' }], extra: 'retained' } });
     return;
   }
   if (request.method === 'tools/call') {
@@ -55,8 +55,9 @@ lines.on('line', line => {
       send({ id: request.id, result: request.params.arguments.fixtureResult, extra: 'envelope' });
       return;
     }
-    const payload = name === 'bm_project' ? [{ name: 'fixture', path: process.argv[2], external_id: 'project-1', source: 'local' }] :
-      name === 'bm_find' ? { nodes: [{ type: 'file', file_path: 'sample.md' }] } : null;
+    const payload = name === 'bm_project_list'
+      ? { projects: [{ name: 'fixture', path: process.argv[2], external_id: 'project-1', source: 'local' }] }
+      : name === 'bm_find' ? { nodes: [{ type: 'file', file_path: 'sample.md' }] } : null;
     if (payload) {
       send({ id: request.id, result: { structuredContent: { result: payload } } });
       return;
@@ -421,7 +422,7 @@ test('tools/list exposes bm_fields and tools/call returns its inventory without 
   await s.initialize();
   const catalog = (await s.call(2, 'tools/list')).result;
   assert.equal(catalog.extra, 'retained');
-  assert.deepEqual(catalog.tools.map(tool => tool.name), ['bm_project', 'bm_find', 'bm_fields']);
+  assert.deepEqual(catalog.tools.map(tool => tool.name), ['bm_project_list', 'bm_find', 'bm_fields']);
   const response = await s.call(3, 'tools/call', { name: 'bm_fields', arguments: { project: 'fixture', output_format: 'json' } });
   assert.deepEqual(response.result.structuredContent.result.fields, [
     { name: 'tags', distinct: 1, values: [{ value: 'prawo karne', count: 1 }] },
