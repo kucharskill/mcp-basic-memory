@@ -50,9 +50,33 @@ async function* pages(fetchPage, key) {
   }
 }
 
-async function projectRoot(project, call) {
+async function* projectInventory(call, listTools) {
+  let cursor;
+  let legacy = false;
+  const seen = new Set();
+  do {
+    const catalog = await listTools(cursor === undefined ? {} : { cursor });
+    if (!Array.isArray(catalog?.tools)) throw new Error('Basic Memory returned an invalid tool catalog');
+    if (catalog.tools.some(tool => tool.name === 'bm_project_list')) {
+      const data = await call('bm_project_list', {});
+      if (!Array.isArray(data?.projects)) throw new Error('Basic Memory returned an invalid project list');
+      yield* data.projects;
+      return;
+    }
+    legacy ||= catalog.tools.some(tool => tool.name === 'bm_project');
+    cursor = catalog.nextCursor ?? undefined;
+    if (cursor !== undefined && (typeof cursor !== 'string' || seen.has(cursor))) {
+      throw new Error('Basic Memory returned an invalid tool catalog cursor');
+    }
+    seen.add(cursor);
+  } while (cursor !== undefined);
+  if (!legacy) throw new Error('Basic Memory does not advertise a project list tool');
+  yield* pages(page => call('bm_project', { command: 'list', page, page_size: pageSize }), 'projects');
+}
+
+async function projectRoot(project, call, listTools) {
   const matches = [];
-  for await (const entry of pages(page => call('bm_project', { command: 'list', page, page_size: pageSize }), 'projects')) {
+  for await (const entry of projectInventory(call, listTools)) {
     if ([entry.name, entry.qualified_name, entry.external_id].includes(project)) matches.push(entry);
   }
   const [entry] = matches;
@@ -144,7 +168,7 @@ async function scanFile(root, scope, path) {
   }
 }
 
-export async function findFields(args, upstreamCall, signal) {
+export async function findFields(args, { callTool, listTools }, signal) {
   const { project, path = '/', fields, value_limit: limit = 20, value_page: page = 1,
     issue_code: issueCode, output_format: format = 'text' } = args ?? {};
   if (typeof project !== 'string' || !project.trim()) throw new Error('project is required');
@@ -156,8 +180,8 @@ export async function findFields(args, upstreamCall, signal) {
   }
   if (format !== 'text' && format !== 'json') throw new Error('output_format must be text or json');
   const scope = relativePath(path);
-  const call = (tool, parameters) => upstreamCall(tool, { ...parameters, output_format: 'json' });
-  const { projectId, root } = await projectRoot(project, call);
+  const call = (tool, parameters) => callTool(tool, { ...parameters, output_format: 'json' });
+  const { projectId, root } = await projectRoot(project, call, listTools);
   const localScope = scope ? await realpath(resolve(root, scope)) : root;
   if (!inside(root, localScope)) throw new Error('path must stay within the project');
   const files = await indexedFiles(projectId, scope, call);

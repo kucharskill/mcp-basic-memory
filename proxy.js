@@ -307,7 +307,10 @@ export class StdioProxy {
       } else if (params.name === nativeTool.name) {
         result = await this.callNative(params.arguments, signal);
       } else {
-        result = await findFields(params.arguments, (name, args) => this.callBackend(name, args, meta, signal), signal);
+        result = await findFields(params.arguments, {
+          listTools: args => this.requestBackend('tools/list', args, meta, signal),
+          callTool: (name, args) => this.callBackend(name, args, meta, signal),
+        }, signal);
       }
       if (!operation.signal.aborted) {
         this.output.write(encode({ id, result: { ...typed, ...result } }));
@@ -381,13 +384,19 @@ export class StdioProxy {
   }
 
   async callBackend(name, args, meta, signal) {
+    const result = await this.requestBackend('tools/call', { name, arguments: args }, meta, signal);
+    if (result?.isError) throw new Error(`Basic Memory could not complete ${name}`);
+    return result?.structuredContent?.result ?? result?.structuredContent ?? JSON.parse(result?.content?.[0]?.text ?? 'null');
+  }
+
+  async requestBackend(method, args, meta, signal) {
     signal.throwIfAborted();
     const child = this.child;
     if (!child) throw new Error('Basic Memory is not running');
     const id = this.internalPrefix + randomUUID();
     let onAbort;
     try {
-      const result = await new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         this.internalCalls.set(id, { resolve, reject });
         onAbort = () => {
           if (this.child === child && !child.stdin.writableEnded) {
@@ -396,11 +405,9 @@ export class StdioProxy {
           reject(signal.reason);
         };
         signal.addEventListener('abort', onAbort, { once: true });
-        const params = { name, arguments: args, ...(Object.keys(meta).length ? { _meta: meta } : {}) };
-        child.stdin.write(encode({ id, method: 'tools/call', params }), error => { if (error) reject(error); });
+        const params = { ...args, ...(Object.keys(meta).length ? { _meta: meta } : {}) };
+        child.stdin.write(encode({ id, method, params }), error => { if (error) reject(error); });
       });
-      if (result?.isError) throw new Error(`Basic Memory could not complete ${name}`);
-      return result?.structuredContent?.result ?? JSON.parse(result?.content?.[0]?.text ?? 'null');
     } finally {
       this.internalCalls.delete(id);
       signal.removeEventListener('abort', onAbort);

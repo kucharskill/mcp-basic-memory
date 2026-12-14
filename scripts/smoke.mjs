@@ -69,11 +69,10 @@ try {
   assert.equal(init.serverInfo.name, 'Basic Memory');
   send({ method: 'notifications/initialized' });
   const { tools } = await call('tools/list');
-  assert.ok(tools.some(tool => tool.name === 'bm_project'));
   assert.ok(tools.some(tool => tool.name === 'bm_fields'));
-  const projects = await call('tools/call', { name: 'bm_project', arguments: { command: 'list', output_format: 'json' } });
-  assert.ok(!projects.isError, JSON.stringify(projects));
-  assert.match(JSON.stringify(projects), /fixture/);
+  const inventory = await call('tools/call', { name: 'bm_fields', arguments: { project: 'fixture', output_format: 'json' } });
+  assert.ok(!inventory.isError, JSON.stringify(inventory));
+  assert.equal(inventory.structuredContent.result.project, 'fixture');
   if (checkWrite) {
     const response = await call('tools/call', { name: 'bm_write', arguments: {
       project: 'fixture', identifier: 'shutdown-test.md',

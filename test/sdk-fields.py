@@ -32,10 +32,11 @@ def fixture(root: Path) -> None:
     app = FastMCP("Basic Memory fixture")
 
     @app.tool()
-    def bm_project(command: str, page: int, page_size: int, output_format: str) -> dict:
-        return {"result": [
+    def bm_project_list(output_format: str) -> dict:
+        assert output_format == "json"
+        return {"result": {"projects": [
             {"name": "fixture", "external_id": "fixture-id", "source": "local", "local_path": str(root)}
-        ]}
+        ]}}
 
     @app.tool()
     def bm_find(project: str, path: str, depth: int, page: int, page_size: int, output_format: str) -> dict:
@@ -69,6 +70,9 @@ async def verify(root: Path, outer: str | None) -> None:
             assert observed["fields"] == [
                 {"name": "tags", "distinct": 1, "values": [{"value": "prawo karne", "count": 1}]}
             ]
+            by_id = await client.call_tool("bm_fields", {**fields, "project": "fixture-id", "path": "/"})
+            assert not by_id.is_error, by_id
+            assert by_id.structured_content["result"]["fields"] == observed["fields"]
             if outer:
                 previous_starts = (root / "starts.txt").read_text(encoding="utf-8").splitlines()
                 stopped = await client.call_tool("mcp_process_status", {"keep_alive_sec": 0})
