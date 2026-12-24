@@ -19,6 +19,7 @@
     "cli.js",
     "proxy.js",
     "refresh.js",
+    "uvx-launcher.js",
     "fields.js",
     "startup-diagnostics.js",
     "README.md",
@@ -28,7 +29,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "node --check cli.js && node --check proxy.js && node --check refresh.js && node --check fields.js && node --check startup-diagnostics.js && node --test test/*.test.js",
+    "check": "node --check cli.js && node --check proxy.js && node --check refresh.js && node --check uvx-launcher.js && node --check fields.js && node --check startup-diagnostics.js && node --test test/*.test.js",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:automatic": "node scripts/release-queue.mjs"
   },
@@ -37,5 +38,8 @@
   },
   "dependencies": {
     "yaml": "^2.9.1"
+  },
+  "optionalDependencies": {
+    "uv-runtime": "^0.1.1"
   }
 }

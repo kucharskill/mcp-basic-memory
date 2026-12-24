@@ -133,7 +133,7 @@ export class StdioProxy {
     this.offlineStartup = offline ? [] : null;
     this.backendStartedAt = performance.now();
     const child = this.child = spawn(this.command, offlineArgs ?? this.args, {
-      cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+      cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', shell: false,
     });
     child.stdin.on('error', () => {});
     child.stderr.pipe(process.stderr, { end: false });
@@ -350,7 +350,7 @@ export class StdioProxy {
     const command = nativeLauncher(this.command, this.env, baseDirectory);
     const child = spawn(command, [...this.nativeArgs, ...(args.length ? args : ['--help'])], {
       cwd: resolve(baseDirectory, cwd ?? '.'), env: this.env,
-      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', shell: false,
     });
     const stop = () => killTree(child);
     signal.addEventListener('abort', stop, { once: true });

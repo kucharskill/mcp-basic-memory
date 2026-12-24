@@ -7,14 +7,14 @@ Use [Basic Memory](https://github.com/basicmachines-co/basic-memory) from your M
 
 ## Connect an MCP client
 
-Requires Node.js 22+ and `uvx` on `PATH`.
+Requires Node.js 22 or newer. On Windows x64 with Node.js x64 22.18 or newer, the adapter downloads and manages uv automatically. Other setups require `uvx` on `PATH`. The first run may take a few minutes while dependencies download.
 
 ```sh
 npx -y --prefer-online mcp-basic-memory@latest
 npx -y --prefer-online mcp-basic-memory@latest --version
 ```
 
-Add this entry to Codex `config.toml`.
+Add this entry to Codex `config.toml`. Once connected, the tool list includes `bm_fields`.
 
 ```toml
 [mcp_servers.basic_memory]

@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree } from './proxy.js';
+import { uvxLauncher } from './uvx-launcher.js';
 
 const timeoutMs = 120_000;
 const intervalMs = 24 * 60 * 60 * 1000;
@@ -47,8 +48,9 @@ async function refresh(tool, dir, prefix, day) {
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^BASIC_MEMORY_/i.test(name)));
   env.BASIC_MEMORY_CONFIG_DIR = join(dir, 'config');
-  const child = spawn('uvx', [tool, '--version'], {
-    env, detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true,
+  const launcher = uvxLauncher(env);
+  const child = spawn(launcher.command, [...launcher.args, tool, '--version'], {
+    env: launcher.env, detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true, shell: false,
   });
   const timer = setTimeout(() => killTree(child), timeoutMs);
   try {
