@@ -1,6 +1,6 @@
 {
   "name": "mcp-basic-memory",
-  "version": "0.1.5",
+  "version": "0.1.28",
   "description": "Basic Memory stdio launcher with frontmatter field discovery.",
   "type": "module",
   "license": "MIT",
@@ -40,6 +40,6 @@
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {
-    "uv-runtime": "latest"
+    "uv-runtime": "0.1.3"
   }
 }
