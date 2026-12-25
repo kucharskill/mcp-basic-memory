@@ -20,7 +20,7 @@ export function uvxLauncher(env) {
     throw new Error('Could not resolve uv-runtime from mcp-basic-memory. Install the package with optional dependencies enabled.', { cause: error });
   }
 
-  const selection = [bin, '--preferred-runtime', 'latest'];
+  const selection = [bin, '--preferred-runtime', 'local'];
   const keys = new Map(Object.keys(env).map(name => [name.toUpperCase(), name]));
   const offline = env[keys.get('UV_OFFLINE')];
   // uv-runtime rejects its wrapper-level flag when UV_OFFLINE explicitly disables it.
