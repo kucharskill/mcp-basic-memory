@@ -1,3 +1,4 @@
+import { pinUvRuntime } from './pin-uv.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -127,6 +128,7 @@ function prepare(cwd, entry) {
   delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const options = { cwd, env, inherit: true };
   const npm = (...args) => run(process.execPath, [env.npm_execpath, ...args], options);
+  pinUvRuntime(cwd, env);
   npm('ci', '--ignore-scripts');
   npm('version', entry.version, '--no-git-tag-version', '--ignore-scripts', '--allow-same-version');
   npm('run', 'release:prepare');
@@ -164,21 +166,22 @@ async function release(cwd, scratch, entry) {
   const worktree = join(mkdtempSync(join(scratch, 'source-')), 'checkout');
   git(cwd, 'worktree', 'add', '--detach', worktree, entry.source);
   try {
+    if (target) git(worktree, 'restore', `--source=${target}`, '--', ...packageFiles);
     console.log(`Preparing ${entry.tag} from ${entry.source}`);
     const { manifest, archive } = prepare(worktree, entry);
     if (!target) git(cwd, 'fetch', 'origin', mainRef);
     const versioned = versionCommit(worktree, entry, target ?? 'origin/main');
     if (target) assert.equal(target, versioned, `${entry.tag} differs from the rebuilt versioned source`);
+    else {
+      git(cwd, 'tag', entry.tag, versioned);
+      git(cwd, 'push', 'origin', `refs/tags/${entry.tag}`);
+    }
     run(process.execPath, [join(cwd, 'scripts', 'publish-release.mjs')], { cwd: worktree, inherit: true });
     const artifact = join(scratch, 'artifacts', entry.tag);
     mkdirSync(artifact, { recursive: true });
     copyFileSync(archive, join(artifact, manifest.archive));
     copyFileSync(join(worktree, '.tmp', 'releases', 'package-manifest.json'), join(artifact, 'package-manifest.json'));
 
-    if (!target) {
-      git(cwd, 'tag', entry.tag, versioned);
-      git(cwd, 'push', 'origin', `refs/tags/${entry.tag}`);
-    }
     await createGitHubRelease(cwd, entry);
   } finally {
     git(cwd, 'worktree', 'remove', '--force', worktree);

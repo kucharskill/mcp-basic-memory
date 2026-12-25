@@ -7,7 +7,7 @@ Use [Basic Memory](https://github.com/basicmachines-co/basic-memory) from your M
 
 ## Connect an MCP client
 
-Requires Node.js 22 or newer. On Windows x64 with Node.js x64 22.18 or newer, the adapter prefers a matching pair of `uv.exe` and `uvx.exe` on your trusted `PATH`. If none is available, it downloads and manages the latest stable uv release. Other setups require `uvx` on `PATH`. The first run may take a few minutes while dependencies download.
+Requires Node.js 22 or newer. On Windows x64 with Node.js x64 22.18 or newer, the adapter prefers `uv.exe` on your trusted `PATH`. If `uvx.exe` is missing, it uses `uv tool run`. If neither is available, it downloads and manages the latest stable uv release. Other setups require `uvx` on `PATH`. The first run may take a few minutes while dependencies download.
 
 ```sh
 npx -y --prefer-online mcp-basic-memory@latest

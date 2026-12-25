@@ -12,7 +12,7 @@ if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
   const metadata = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
   console.log(metadata.version);
 } else if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-  console.log('Usage: mcp-basic-memory [--help | --version]\n\nStart the Basic Memory stdio server. Requires Node.js 22+. Windows x64 with Node.js 22.18+ prefers matching uv and uvx on PATH and downloads uv if needed. Other setups require uvx on PATH.');
+  console.log('Usage: mcp-basic-memory [--help | --version]\n\nStart the Basic Memory stdio server. Requires Node.js 22+. Windows x64 with Node.js 22.18+ prefers uv on PATH, can run tools without uvx.exe and downloads uv if needed. Other setups require uvx on PATH.');
 } else if (args.length) {
   console.error('Unknown argument. Run mcp-basic-memory --help.');
   process.exitCode = 2;
